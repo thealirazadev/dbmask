@@ -239,8 +239,10 @@ impossible.
       PK. Same transaction: upsert `dbmask_progress`. Commit.
 6. Finish: set audit row `completed` with `rows_masked` and `finished_at`; write the report if
    requested. On any failure the open batch is rolled back first, then the audit row is set
-   `failed`. Post-run verification (below) is designed but not implemented yet; when it lands, a
-   verification failure will set status `failed` and exit 1 even though writes committed.
+   `failed`. Post-run verification (below) then runs; a failure exits 1 with `E_MASK` even though
+   the writes committed, and the report records `verification_failed: true`. The audit row stays
+   `completed` on purpose: a `failed` row would be eligible for `--resume`, which finds every
+   table done and would mark the unverified copy completed without a word.
 
 ### pump (source -> target)
 
