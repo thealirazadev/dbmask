@@ -135,7 +135,12 @@ report.written path=out/report.json
 masked 214887 rows across 6 tables                              # stdout summary
 ```
 
-Post-run verification is not implemented yet; see `dbmask verify` below.
+After the last batch commits, `mask` runs the `dbmask verify` checks below (without the row
+count, which needs a source), logs them, and prints `verification passed: N checks`. If any check
+fails, the report is still written with `"verification_failed": true` and the run exits 1:
+`error[E_MASK]: post-run verification: 1 of 5 checks failed; this copy must not be used until
+re-created`. The audit row stays `completed`, so the copy is refused for re-masking; restore a
+fresh one.
 
 | Flag | Meaning |
 |---|---|
@@ -191,10 +196,10 @@ interrupted pump: truncate the target and re-run; the source is untouched by con
 
 ## dbmask verify
 
-Not implemented yet: the command exists and exits 1 with `error[E_INTERNAL]: verify is not
-implemented yet`. The contract below is the design it will follow.
-
-Standalone consistency verification of an already-masked database. Read-only, repeatable.
+Standalone consistency verification of an already-masked database. Read-only (both sessions
+are set read-only before the first query), repeatable. The safety pattern is checked against
+`--url` before connecting, as for `check` and `mask`; a `[[verify.joins]]` side missing from the
+schema is `E_DRIFT` (exit 3), and a failing query is `E_INTERNAL` (exit 1) naming the check.
 
 ```
 $ dbmask verify --url "$DBMASK_URL"
@@ -215,9 +220,12 @@ error[E_VERIFY]: 1 of 9 checks failed; this copy must not be used until re-creat
 |---|---|
 | `--source-url URL` | Optional; enables the pump row-count comparison against a source. |
 
-Checks: every declared FK (orphan scan), every `[[verify.joins]]` pair (orphan scan), every
-unique index covering a masked column (duplicate scan), per-table row counts when
-`--source-url` is given. Output contains counts only, never offending values or PKs.
+Checks: every declared FK (orphan scan), every `[[verify.joins]]` pair (orphan scan: right-side
+values that no left row carries), every unique index covering a masked column (duplicate-group
+scan; expression indexes are skipped), per-table row counts when `--source-url` is given
+(`verify.check_*` lines with `check=rowcount table=... source=... target=...`; a table missing
+from the source logs `source=missing` and fails). Output contains counts only, never offending
+values or PKs.
 
 ---
 
@@ -243,8 +251,9 @@ fields may be added, existing fields never change meaning):
 }
 ```
 
-Timestamps are naive UTC. Per-table and per-column counts and post-run verification results
-are planned additions; `verification_failed` stays `null` until verification exists.
+Timestamps are naive UTC. `verification_failed` is `false` when every post-run check passed and
+`true` when any failed (the run then exits 1). Per-table and per-column counts are planned
+additions.
 
 Guarantees: counts and metadata only; no sample values, no PK values, no secret material beyond
 `config_hash` (which hashes the config file, not the secret). `keep` columns are listed with

@@ -14,7 +14,7 @@ Restoring production into staging hands real customer emails, names, phones, and
 the least protected environment you run. Hand-rolled UPDATE scripts miss new columns silently,
 scramble the same email differently in different tables (breaking joins), collide on unique
 indexes, and leave no record of what was actually masked. dbmask replaces that script with a
-declarative config, a schema drift guard, deterministic output, an audit report, and (planned) post-run
+declarative config, a schema drift guard, deterministic output, an audit report, and post-run
 verification.
 
 ## Features
@@ -36,9 +36,12 @@ verification.
 - JSON audit report of the run (counts, config hash, secret fingerprint, never sample values) and
   a `--dry-run` that checks the plan without touching data.
 
-Not implemented yet: `pump` (read-only source into an empty target, in foreign-key order) and
-`verify` (post-run checks of foreign keys, join pairs, unique indexes and row counts). Both
-commands exist on the CLI and currently exit with a "not implemented" error.
+- `dbmask verify`: read-only consistency checks of a masked copy (foreign-key and join-pair
+  orphan scans, unique-index duplicate scans, row counts against an optional `--source-url`).
+  `mask` runs the same checks after its last batch and fails the run if any of them fail.
+
+Not implemented yet: `pump` (read-only source into an empty target, in foreign-key order). The
+command exists on the CLI and currently exits with a "not implemented" error.
 
 An honest limit, stated up front: deterministic masking is pseudonymization, not anonymization.
 Anyone holding the project secret can confirm guessed real values by dictionary attack, and value
@@ -86,4 +89,4 @@ Review every entry in `dbmask.toml` before the first real `mask`. If a run is in
 ## Status
 
 In development. `init`, `check` and `mask` work against PostgreSQL and MySQL and are covered by
-unit and integration tests; `pump` and `verify` are not implemented yet.
+unit and integration tests; `verify` checks a masked copy; `pump` is not implemented yet.

@@ -4,8 +4,8 @@ The engineering choices behind dbmask, the reasons for them, and the bugs and ed
 shaped the current code. `docs/architecture.md` describes the components and flows; this page
 explains why they look the way they do.
 
-`init`, `check` and in-place `mask` are implemented. The `pump` and `verify` commands are defined
-on the CLI but currently exit with a "not implemented" error.
+`init`, `check`, in-place `mask` and `verify` are implemented. The `pump` command is defined on
+the CLI but currently exits with a "not implemented" error.
 
 ## 1. Masked output is a pure function of the secret and the value
 
