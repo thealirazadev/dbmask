@@ -131,14 +131,9 @@ def _mask_table(
     schema_table = schema.tables[table_name]
     rules = plan.tables[table_name]
     pk_names = schema_table.primary_key
-
-    # Columns to select: PK columns (for batch ordering and update keys) plus all configured columns
-    select_names = list(pk_names) + list(rules.keys())
-
-    # Columns that need to be masked (exclude PK columns and 'keep' strategy)
-    masked_names = [
-        name for name in rules if name not in pk_names and rules[name].strategy != "keep"
-    ]
+    work = plan.table_work(table_name, pk_names)
+    select_names = list(work.select)
+    masked_names = list(work.masked)
 
     total_rows = 0
     last_pk: list[object] | None = None

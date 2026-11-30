@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -116,6 +117,19 @@ class JoinPair:
 
 
 @dataclass(frozen=True, slots=True)
+class TableWork:
+    """What masking one table reads and writes.
+
+    `masked` is every configured column that is neither a key nor `keep`. `select` is the
+    key, the masked columns and whatever a template reads, each once: wide `keep` columns
+    (JSON documents, message bodies) are not written, so they are never fetched either.
+    """
+
+    select: tuple[str, ...]
+    masked: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class MaskPlan:
     path: Path
     locale: str
@@ -127,6 +141,24 @@ class MaskPlan:
 
     def rules(self) -> list[ColumnRule]:
         return [rule for columns in self.tables.values() for rule in columns.values()]
+
+    def table_work(self, table: str, primary_key: Sequence[str]) -> TableWork:
+        rules = self.tables[table]
+        masked = tuple(
+            name
+            for name, rule in rules.items()
+            if name not in primary_key and rule.strategy != "keep"
+        )
+        template_inputs = [
+            placeholder
+            for name in masked
+            if (template := rules[name].template) is not None
+            for placeholder in template_placeholders(template)
+        ]
+        # dict.fromkeys: ordered and de-duplicated, so a key column a template also reads,
+        # or one column two templates read, is selected once.
+        select = tuple(dict.fromkeys([*primary_key, *masked, *template_inputs]))
+        return TableWork(select=select, masked=masked)
 
 
 def load_plan(path: Path) -> MaskPlan:
