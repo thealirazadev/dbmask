@@ -26,6 +26,7 @@ from .logging import log_event
 from .report import ReportData, write_report
 from .runner_mask import mask_plan
 from .strategies import StrategyEngine
+from .verify import verify_database
 
 SECRET_ENV: Final = "DBMASK_SECRET"
 MIN_SECRET_LENGTH: Final = 32
@@ -306,10 +307,28 @@ def pump(
 @click.pass_context
 def verify(ctx: click.Context, url: str | None, source_url: str | None) -> None:
     """Re-check consistency of the masked database at --url. Read-only and repeatable."""
-    _plan(ctx)
+    plan = _plan(ctx)
     load_secret()
-    require_url(url, "DBMASK_URL", "--url")
-    _not_implemented("verify")
+    resolved = require_url(url, "DBMASK_URL", "--url")
+    # Same rule as check and mask: a URL outside the pattern is not even logged in to.
+    check_database_name(plan, database_name(resolved))
+    schema = read_schema(resolved)
+
+    engine = connect(resolved)
+    source = connect(source_url) if source_url else None
+    try:
+        outcome = verify_database(engine, plan, schema, source)
+    finally:
+        engine.dispose()
+        if source is not None:
+            source.dispose()
+
+    if not outcome.passed:
+        raise DbmaskError(
+            ErrorCode.E_VERIFY,
+            f"{outcome.summary()}; this copy must not be used until re-created",
+        )
+    click.echo(f"verification passed: {outcome.summary()}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
