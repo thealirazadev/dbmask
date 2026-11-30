@@ -15,7 +15,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from .config import ColumnRule, MaskPlan, template_placeholders
+from .config import PLACEHOLDER_PATTERN, ColumnRule, MaskPlan, template_placeholders
 from .errors import DbmaskError, ErrorCode
 from .introspect import ColumnInfo, SchemaModel, TableInfo
 from .strategies import max_output_length
@@ -190,11 +190,28 @@ def _column_findings(rule: ColumnRule, column: ColumnInfo, table: TableInfo) -> 
 
 
 def _template_findings(columns: dict[str, ColumnRule], table: TableInfo) -> Iterator[Finding]:
-    """A template may only read primary key or `keep` columns, so it cannot re-embed PII."""
+    """A template may only read primary key or `keep` columns, so it cannot re-embed PII.
+
+    A template under a unique index also has to be unique by construction, because it gets
+    no suffix: `"{country}"` passes every other check and then collides at the index on the
+    second row of a destructive run.
+    """
     for name, rule in columns.items():
         if rule.strategy != "template" or rule.template is None:
             continue
         subject = f"{table.name}.{name}"
+        if table.unique_indexes_covering(name) and not _template_is_unique(
+            rule.template, columns, table
+        ):
+            yield Finding(
+                SEVERITY_COMPAT,
+                subject,
+                "unique index covers this template but it is not unique by construction; "
+                "reference every primary key column ("
+                + ", ".join(table.primary_key)
+                + ") or a NOT NULL keep column with its own unique index, with literal text "
+                "between placeholders",
+            )
         for placeholder in template_placeholders(rule.template):
             if placeholder in table.primary_key:
                 continue
@@ -212,6 +229,33 @@ def _template_findings(columns: dict[str, ColumnRule], table: TableInfo) -> Iter
                     f'template references "{placeholder}", which is not a primary key or '
                     "keep column",
                 )
+
+
+def _template_is_unique(template: str, columns: dict[str, ColumnRule], table: TableInfo) -> bool:
+    """Whether distinct rows always render distinct values.
+
+    Templates get no unique suffix, so the rendered text itself has to identify the row:
+    either it carries the whole primary key, or a NOT NULL `keep` column that a single-
+    column unique index already makes distinct (NULL renders as "", and unique indexes
+    allow many NULLs). Adjacent placeholders are rejected too: `"{a}{b}"` renders the keys
+    (1, 12) and (11, 2) as the same "112".
+    """
+    if any(not literal for literal in PLACEHOLDER_PATTERN.split(template)[2:-1:2]):
+        return False
+    placeholders = set(template_placeholders(template))
+    if table.primary_key and set(table.primary_key) <= placeholders:
+        return True
+    for placeholder in placeholders:
+        column = table.columns.get(placeholder)
+        rule = columns.get(placeholder)
+        if column is None or column.nullable or rule is None or rule.strategy != "keep":
+            continue
+        if any(
+            index.columns == (placeholder,) and not index.expressions
+            for index in table.unique_indexes
+        ):
+            return True
+    return False
 
 
 def _join_findings(plan: MaskPlan, schema: SchemaModel) -> Iterator[Finding]:

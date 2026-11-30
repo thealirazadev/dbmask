@@ -231,6 +231,110 @@ def test_template_may_only_read_primary_key_or_keep_columns() -> None:
     assert find_findings(make_plan(allowed), make_schema(table)) == []
 
 
+def username_table(
+    *,
+    primary_key: tuple[str, ...] = ("id",),
+    extra: tuple[str, ...] = (),
+    extra_unique: tuple[UniqueIndexInfo, ...] = (),
+    nullable_extra: bool = False,
+) -> TableInfo:
+    """users plus a NOT NULL username under its own unique index, for template rules."""
+    table = make_table(
+        "users",
+        [
+            *users_table().columns.values(),
+            make_column("users", "username", nullable=False),
+            *(
+                make_column(
+                    "users",
+                    name,
+                    family="integer",
+                    type_name="INTEGER",
+                    length=None,
+                    nullable=nullable_extra,
+                )
+                for name in extra
+            ),
+        ],
+        primary_key=primary_key,
+        unique_indexes=(
+            UNIQUE_EMAIL,
+            UniqueIndexInfo("ix_users_username", ("username",)),
+            *extra_unique,
+        ),
+    )
+    return table
+
+
+def username_config(template: str, **extra: str) -> dict[str, dict[str, object]]:
+    return {
+        "users": {
+            **CLEAN_CONFIG["users"],
+            **extra,
+            "username": {"strategy": "template", "template": template, "unique": True},
+        }
+    }
+
+
+def test_unique_template_that_can_repeat_is_reported_before_the_run() -> None:
+    # Templates get no unique suffix. "{region}" passed check and then collided at the
+    # username index on the second row with the same region, partway through the run.
+    table = username_table(extra=("region",))
+    plan = make_plan(username_config("u_{region}", region="keep"))
+    finding = only(find_findings(plan, make_schema(table)))
+    assert finding.severity == SEVERITY_COMPAT
+    assert finding.subject == "users.username"
+    assert "not unique by construction" in finding.message
+    assert "(id)" in finding.message
+
+
+def test_unique_template_over_the_primary_key_passes() -> None:
+    table = username_table(extra=("region",))
+    plan = make_plan(username_config("u_{region}_{id}", region="keep"))
+    assert find_findings(plan, make_schema(table)) == []
+
+
+def test_unique_template_must_cover_a_composite_primary_key_with_separators() -> None:
+    table = username_table(primary_key=("id", "tenant_id"), extra=("tenant_id",))
+    partial = make_plan(username_config("u_{id}", tenant_id="keep"))
+    assert "not unique by construction" in only(find_findings(partial, make_schema(table))).message
+
+    # (1, 12) and (11, 2) both render "u_112" without a separator.
+    adjacent = make_plan(username_config("u_{id}{tenant_id}", tenant_id="keep"))
+    assert "not unique by construction" in only(find_findings(adjacent, make_schema(table))).message
+
+    separated = make_plan(username_config("u_{id}-{tenant_id}", tenant_id="keep"))
+    assert find_findings(separated, make_schema(table)) == []
+
+
+def test_unique_template_over_a_unique_not_null_keep_column_passes() -> None:
+    by_badge = UniqueIndexInfo("ix_users_badge", ("badge_no",))
+    table = username_table(extra=("badge_no",), extra_unique=(by_badge,))
+    plan = make_plan(username_config("u_{badge_no}", badge_no="keep"))
+    assert find_findings(plan, make_schema(table)) == []
+
+
+def test_unique_template_over_a_nullable_unique_column_is_reported() -> None:
+    # A unique index admits many NULLs, and every NULL renders as "".
+    by_badge = UniqueIndexInfo("ix_users_badge", ("badge_no",))
+    table = username_table(extra=("badge_no",), extra_unique=(by_badge,), nullable_extra=True)
+    plan = make_plan(username_config("u_{badge_no}", badge_no="keep"))
+    assert "not unique by construction" in only(find_findings(plan, make_schema(table))).message
+
+
+def test_template_without_a_unique_index_may_repeat() -> None:
+    table = username_table(extra=("region",))
+    table = make_table(
+        "users",
+        list(table.columns.values()),
+        primary_key=("id",),
+        unique_indexes=(UNIQUE_EMAIL,),
+    )
+    config = username_config("u_{region}", region="keep")
+    config["users"]["username"] = {"strategy": "template", "template": "u_{region}"}
+    assert find_findings(make_plan(config), make_schema(table)) == []
+
+
 def orders_table() -> TableInfo:
     return make_table(
         "orders",
