@@ -29,6 +29,15 @@ from .strategies import StrategyEngine
 
 SECRET_ENV: Final = "DBMASK_SECRET"
 MIN_SECRET_LENGTH: Final = 32
+MIN_SECRET_DISTINCT: Final = 8
+SECRET_HINT: Final = (
+    "generate one with: python3 -c 'import secrets; print(secrets.token_urlsafe(32))'"
+)
+
+# Words that only appear in example secrets. The README and .env.example once shipped a
+# 37-character placeholder that passed the length check, and a copied example secret is
+# public: anyone can re-derive every masked value from it and confirm guessed real ones.
+_PLACEHOLDER_MARKERS: Final = ("replace-with", "changeme", "change-me", "placeholder")
 
 _CONTEXT_SETTINGS: Final = {"help_option_names": ["-h", "--help"]}
 
@@ -47,7 +56,36 @@ def load_secret() -> str:
             ErrorCode.E_CONFIG,
             f"{SECRET_ENV} is shorter than the required {MIN_SECRET_LENGTH} characters",
         )
+    weakness = secret_weakness(raw)
+    if weakness is not None:
+        raise DbmaskError(ErrorCode.E_CONFIG, f"{SECRET_ENV} {weakness}; {SECRET_HINT}")
     return raw
+
+
+def secret_weakness(secret: str) -> str | None:
+    """Why a secret of valid length is still unusable, or None. Never quotes the secret.
+
+    Masking is only as irreversible as the secret is unguessable: with it, a phone number's
+    whole keyspace can be hashed in minutes. Length alone let a copied placeholder or 32
+    repeated characters through. These checks catch the obvious cases only; a random
+    32-character token passes them with overwhelming probability.
+    """
+    lowered = secret.lower()
+    if any(marker in lowered for marker in _PLACEHOLDER_MARKERS):
+        return "looks like a documentation placeholder, not a real secret"
+    if len(set(secret)) < MIN_SECRET_DISTINCT:
+        return f"uses fewer than {MIN_SECRET_DISTINCT} distinct characters"
+    if _repeat_period(secret) is not None:
+        return "is a short sequence repeated, not a random secret"
+    return None
+
+
+def _repeat_period(text: str) -> int | None:
+    """The shortest period p <= len/2 such that text repeats every p characters, or None."""
+    for period in range(1, len(text) // 2 + 1):
+        if all(text[index] == text[index - period] for index in range(period, len(text))):
+            return period
+    return None
 
 
 def require_url(url: str | None, env_var: str, flag: str) -> str:

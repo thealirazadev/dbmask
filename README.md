@@ -48,13 +48,15 @@ details in `docs/architecture.md`.
 ## Quick start
 
 Run it against a restored copy, never against production. `DBMASK_URL` and `DBMASK_SECRET` are
-read from the environment (see `.env.example`); the secret has no CLI flag and must be at least
-32 characters.
+read from the environment (see `.env.example`); the secret has no CLI flag, must be at least
+32 characters, and is refused when it looks like a placeholder or has almost no variety. Generate
+it once, keep it in your secret manager, and reuse it so masked values stay stable across runs.
 
 ```bash
 uv sync
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'   # once; store the output
 export DBMASK_URL='postgresql+psycopg://dbmask:dbmask@localhost:54329/dbmask_staging'
-export DBMASK_SECRET='replace-with-32-plus-chars-of-entropy'
+export DBMASK_SECRET='<the project secret from your secret manager>'
 
 uv run dbmask init                         # write a starter dbmask.toml, PII columns flagged
 uv run dbmask check                        # drift and compatibility findings, writes nothing
