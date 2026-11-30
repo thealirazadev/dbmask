@@ -96,3 +96,29 @@ def test_pii_flags_are_applied_to_the_live_column_names(fixture_schema: Engine) 
     assert flagged["users.file_name"] == "name"
     assert "users.age" not in flagged
     assert "order_items.sku" not in flagged
+    assert flagged["users.internal_note"] == "free_text"
+    assert flagged["order_items.note"] == "free_text"
+
+
+@pytest.fixture
+def json_table(fixture_schema: Engine) -> Iterator[Engine]:
+    extra = sa.MetaData()
+    sa.Table(
+        "profiles",
+        extra,
+        sa.Column("id", sa.Integer, primary_key=True, autoincrement=False),
+        sa.Column("settings", sa.JSON, nullable=True),
+        sa.Column("visit_count", sa.Integer, nullable=False),
+    )
+    extra.create_all(fixture_schema)
+    try:
+        yield fixture_schema
+    finally:
+        extra.drop_all(fixture_schema)
+
+
+def test_json_columns_are_flagged_by_type_on_both_dialects(json_table: Engine) -> None:
+    profiles = introspect(json_table).tables["profiles"]
+    assert profiles.columns["settings"].family == "json"
+    assert profiles.columns["settings"].pii == "json"
+    assert profiles.columns["visit_count"].pii is None

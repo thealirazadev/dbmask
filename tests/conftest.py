@@ -29,7 +29,7 @@ from dbmask.introspect import (
     SchemaModel,
     TableInfo,
     UniqueIndexInfo,
-    match_pii,
+    classify,
 )
 
 DIALECTS: Final = ("postgresql", "mysql")
@@ -249,9 +249,9 @@ def make_column(
     nullable: bool = True,
     pii: str | None = "auto",
 ) -> ColumnInfo:
-    """A ColumnInfo for the unit tests; the PII label defaults to the real pattern match."""
+    """A ColumnInfo for the unit tests; the PII label defaults to the real classification."""
     if pii == "auto":
-        matched = match_pii(name)
+        matched = classify(name, family)
         pii = matched.label if matched is not None else None
     return ColumnInfo(
         table=table,

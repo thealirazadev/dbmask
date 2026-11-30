@@ -45,6 +45,12 @@ def rows(engine: Engine, table: str) -> list[dict]:
         ]
 
 
+def rows_by_pk(engine: Engine, table: str) -> list[dict]:
+    """All rows of a table whose primary key is not a single `id` column."""
+    with engine.connect() as conn:
+        return [dict(r._mapping) for r in conn.execute(sa.text(f"SELECT * FROM {table}"))]
+
+
 def table_names(engine: Engine) -> set[str]:
     return set(sa.inspect(engine).get_table_names())
 
@@ -79,11 +85,12 @@ def test_full_mask_preserves_joins_nulls_and_keep_columns(
         assert row["age"] == before[user_id]["age"]  # keep column untouched
         if before[user_id]["phone"] is None:
             assert row["phone"] is None  # NULLs pass through
-    # internal_note is `keep` in init's output (its name is not a PII pattern), so it is the
-    # one column whose seeded text survives; every masked column must not.
-    masked = [{k: v for k, v in u.items() if k != "internal_note"} for u in users.values()]
-    dumped = json.dumps([*masked, *orders], default=str)
+    # Free-text notes are flagged by init too, so no seeded sentinel survives anywhere,
+    # including users.internal_note and order_items.note.
+    items = rows_by_pk(fixture_schema, "order_items")
+    dumped = json.dumps([*users.values(), *orders, *items], default=str)
     assert not any(sentinel in dumped for sentinel in SENTINELS)
+    assert {item["note"] for item in items} == {"MASKED", None}
 
     data = json.loads(report.read_text())
     assert data["status"] == "completed"

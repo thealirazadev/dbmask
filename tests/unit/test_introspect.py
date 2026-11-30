@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.dialects import mysql, postgresql
 
 from dbmask.errors import DbmaskError, ErrorCode
 from dbmask.introspect import (
+    JSON_FAMILY,
     OWNED_TABLES,
     PII_PATTERNS,
     TEXT_FAMILY,
     UniqueIndexInfo,
+    classify,
     connect,
     database_name,
     match_pii,
+    pii_reason,
     type_family,
 )
 
@@ -82,11 +86,75 @@ def test_pattern_labels_are_unique() -> None:
         (sa.Date(), "date"),
         (sa.Time(), "time"),
         (sa.LargeBinary(), "binary"),
-        (sa.JSON(), "other"),
+        (sa.JSON(), JSON_FAMILY),
+        (postgresql.JSONB(), JSON_FAMILY),
+        (postgresql.JSON(), JSON_FAMILY),
+        (mysql.JSON(), JSON_FAMILY),
+        (postgresql.UUID(), "other"),
     ],
 )
 def test_type_family_classification(column_type: sa.types.TypeEngine[object], family: str) -> None:
     assert type_family(column_type) == family
+
+
+FREE_TEXT_NAMES = [
+    "notes",
+    "internal_note",
+    "comment",
+    "review_comments",
+    "remarks",
+    "memo",
+    "message",
+    "body",
+    "bio",
+    "description",
+    "customer_feedback",
+    "webhook_payload",
+    "free_text",
+]
+
+
+@pytest.mark.parametrize("column", FREE_TEXT_NAMES)
+def test_free_text_columns_are_flagged_on_text_columns(column: str) -> None:
+    # Support notes and comments hold whatever was typed into them: names, phone numbers,
+    # addresses. They used to be proposed as a silent keep.
+    matched = classify(column, TEXT_FAMILY)
+    assert matched is not None
+    assert matched.label == "free_text"
+    assert matched.strategy == "redact"
+
+
+@pytest.mark.parametrize("family", ["integer", "boolean", "datetime", "numeric"])
+def test_free_text_names_do_not_flag_non_text_columns(family: str) -> None:
+    assert classify("message_count", family) is None
+    assert classify("has_notes", family) is None
+
+
+@pytest.mark.parametrize("column", ["profile", "metadata", "settings", "data"])
+def test_json_columns_are_flagged_by_type_whatever_their_name(column: str) -> None:
+    matched = classify(column, JSON_FAMILY)
+    assert matched is not None
+    assert matched.label == "json"
+    assert matched.strategy == "null"
+    assert classify(column, TEXT_FAMILY) is None
+
+
+def test_name_patterns_win_over_the_content_shape() -> None:
+    matched = classify("email_body", TEXT_FAMILY)
+    assert matched is not None and matched.label == "email"
+    matched = classify("contact_phone", JSON_FAMILY)
+    assert matched is not None and matched.label == "phone"
+
+
+@pytest.mark.parametrize("column", NOT_PII)
+def test_plain_columns_stay_unflagged_by_classification(column: str) -> None:
+    assert classify(column, TEXT_FAMILY) is None
+
+
+def test_pii_reason_names_the_cause() -> None:
+    assert pii_reason("email") == 'name matches pattern "email"'
+    assert "free-text column" in pii_reason("free_text")
+    assert "JSON column" in pii_reason("json")
 
 
 def test_database_name_reads_the_url_without_connecting() -> None:

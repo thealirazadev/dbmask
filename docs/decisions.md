@@ -60,6 +60,17 @@ per PII-named column, so a wide table does not bury the output. dbmask's own `db
 `dbmask_progress` tables are skipped during introspection; otherwise the first mask run would make
 every later `check` fail on tables the operator never wrote.
 
+Name patterns alone missed the columns most likely to leak: free text and JSON. A `notes`,
+`comment` or `message` column holds whatever a support agent or customer typed, which is often a
+name, phone number or address, and a JSON column can embed a whole customer profile under any
+name. `init` used to propose a silent `keep` for both, and the integration suite even documented
+that a seeded note survived a full mask. Text columns whose names look like free text (note,
+comment, remark, memo, message, body, bio, description, feedback, payload) are now flagged as
+`free_text` and proposed as `redact`; JSON columns (PostgreSQL `json`/`jsonb`, MySQL `JSON`) are
+flagged as `json` by type and proposed as `null`, or kept with a `TODO review` when NOT NULL,
+because no strategy can rewrite a document field by field. Both kinds are `pii-drift` when
+unconfigured. The free-text names only count on text columns, so `message_count` stays unflagged.
+
 ## 5. Compatibility checks run before anything is written
 
 `check` also verifies that each rule can actually be applied. Primary and foreign key columns must

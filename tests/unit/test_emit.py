@@ -28,6 +28,8 @@ def users_table() -> TableInfo:
             make_column("users", "date_of_birth", family="date", type_name="DATE", length=None),
             make_column("users", "postal_code", type_name="VARCHAR(20)", length=20),
             make_column("users", "internal_note", type_name="TEXT", length=None),
+            make_column("users", "preferences", family="json", type_name="JSONB", length=None),
+            make_column("users", "status", type_name="VARCHAR(16)", length=16, nullable=False),
         ],
         primary_key=("id",),
         unique_indexes=(UniqueIndexInfo("ix_users_email", ("email",)),),
@@ -122,9 +124,42 @@ def test_a_column_too_short_for_the_proposal_falls_back_to_redact() -> None:
 
 def test_non_pii_columns_are_kept_without_comments() -> None:
     users = users_table()
-    proposal = propose(users.columns["internal_note"], users)
+    proposal = propose(users.columns["status"], users)
     assert proposal.rule.strategy == "keep"
     assert proposal.comments == ()
+
+
+def test_free_text_column_is_redacted_rather_than_kept() -> None:
+    # A support note is where staff paste a caller's name and phone number; init used to
+    # propose a silent keep, and the full mask left the seeded note in staging.
+    users = users_table()
+    proposal = propose(users.columns["internal_note"], users)
+    assert proposal.rule.strategy == "redact"
+    assert proposal.rule.value == "MASKED"
+    assert any("free-text column" in comment for comment in proposal.comments)
+
+
+def test_nullable_json_column_is_nulled() -> None:
+    users = users_table()
+    proposal = propose(users.columns["preferences"], users)
+    assert proposal.rule.strategy == "null"
+    assert any("JSON column" in comment for comment in proposal.comments)
+
+
+def test_not_null_json_column_is_kept_with_a_todo() -> None:
+    users = users_table()
+    users.columns["preferences"] = make_column(
+        "users", "preferences", family="json", type_name="JSONB", length=None, nullable=False
+    )
+    proposal = propose(users.columns["preferences"], users)
+    assert proposal.rule.strategy == "keep"
+    assert any("TODO review: JSONB is NOT NULL" in comment for comment in proposal.comments)
+
+
+def test_generated_config_masks_free_text_and_json() -> None:
+    text = render_config(make_schema(users_table()))
+    assert 'internal_note = { strategy = "redact", value = "MASKED" }' in text
+    assert 'preferences   = "null"' in text
 
 
 def test_safety_pattern_never_matches_the_introspected_production_database() -> None:

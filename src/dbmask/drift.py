@@ -17,7 +17,7 @@ from typing import Final
 
 from .config import ColumnRule, MaskPlan, template_placeholders
 from .errors import DbmaskError, ErrorCode
-from .introspect import ColumnInfo, SchemaModel, TableInfo
+from .introspect import ColumnInfo, SchemaModel, TableInfo, pii_reason
 from .strategies import max_output_length
 
 SEVERITY_PII: Final = "pii-drift"
@@ -118,7 +118,7 @@ def _unconfigured(column: ColumnInfo) -> Finding:
         return Finding(
             SEVERITY_PII,
             column.ref,
-            f'not in config; name matches pattern "{column.pii}"; strategy required',
+            f"not in config; {pii_reason(column.pii)}; strategy required",
         )
     return Finding(SEVERITY_DRIFT, column.ref, "not in config; add a strategy or explicit keep")
 

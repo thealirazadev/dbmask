@@ -59,7 +59,7 @@ require the secret (it generates no values).
 ```
 $ dbmask init --url "$DBMASK_URL" -o dbmask.toml
 introspected 6 tables, 47 columns
-flagged 11 pii columns by name pattern
+flagged 11 pii columns by name, free text and JSON type
 wrote dbmask.toml (review every entry before first mask)
 ```
 

@@ -124,7 +124,7 @@ def init(url: str | None, output: Path, force: bool) -> None:
         pii=flagged,
     )
     click.echo(f"introspected {len(schema.tables)} tables, {len(schema.columns())} columns")
-    click.echo(f"flagged {flagged} pii columns by name pattern")
+    click.echo(f"flagged {flagged} pii columns by name, free text and JSON type")
     click.echo(f"wrote {output} (review every entry before first mask)")
 
 
