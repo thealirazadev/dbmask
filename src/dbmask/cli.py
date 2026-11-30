@@ -245,6 +245,12 @@ def mask(
 
             click.echo(f"masked {result.rows_masked} rows across {result.tables_done} tables")
 
+            # Post-run verification: the run is committed, so a failure here cannot be undone,
+            # only reported. The report still records it, and the exit code says the run failed.
+            outcome = verify_database(engine, plan, schema)
+            if outcome.passed:
+                click.echo(f"verification passed: {outcome.summary()}")
+
             # Write report if requested
             if report:
                 # The audit row is the record of this run; the report mirrors it.
@@ -260,8 +266,16 @@ def mask(
                     rows_masked=result.rows_masked,
                     started_at=run.started_at.isoformat() if run else "",
                     finished_at=utcnow().isoformat(),
+                    verification_failed=not outcome.passed,
                 )
                 write_report(report, report_data)
+
+            if not outcome.passed:
+                raise DbmaskError(
+                    ErrorCode.E_MASK,
+                    f"post-run verification: {outcome.summary()}; this copy must not be used "
+                    "until re-created",
+                )
     finally:
         engine.dispose()
 

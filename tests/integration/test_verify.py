@@ -1,5 +1,6 @@
 """`dbmask verify` end to end against real PostgreSQL and MySQL, through the CLI."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,7 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from dbmask.cli import main
-from dbmask.errors import EXIT_FINDINGS, EXIT_OK
+from dbmask.errors import EXIT_FINDINGS, EXIT_OK, EXIT_RUNTIME
 from dbmask.verify import _read_only_session
 from tests.conftest import SENTINELS, TEST_SECRET
 
@@ -26,14 +27,7 @@ def url(fixture_schema: Engine, monkeypatch: pytest.MonkeyPatch) -> str:
 @pytest.fixture
 def masked(url: str, tmp_path: Path) -> Path:
     """A masked fixture database and the config it was masked with."""
-    path = tmp_path / "dbmask.toml"
-    assert main(["init", "--url", url, "-o", str(path)]) == EXIT_OK
-    text = path.read_text().replace(
-        'customer_email = "fake_email"',
-        'customer_email = { strategy = "fake_email", unique = true }',
-    )
-    text += '\n[[verify.joins]]\nleft = "users.email"\nright = "orders.customer_email"\n'
-    path.write_text(text)
+    path = config_with_join(url, tmp_path)
     assert main(["--config", str(path), "mask", "--url", url]) == EXIT_OK
     return path
 
@@ -119,3 +113,54 @@ def test_the_verify_session_cannot_write(fixture_schema: Engine) -> None:
     # The read-only session was discarded, not pooled: the engine can still write.
     with fixture_schema.begin() as connection:
         connection.execute(sa.text("UPDATE users SET age = age WHERE id = 1"))
+
+
+def config_with_join(url: str, tmp_path: Path) -> Path:
+    path = tmp_path / "dbmask.toml"
+    assert main(["init", "--url", url, "-o", str(path)]) == EXIT_OK
+    text = path.read_text().replace(
+        'customer_email = "fake_email"',
+        'customer_email = { strategy = "fake_email", unique = true }',
+    )
+    text += '\n[[verify.joins]]\nleft = "users.email"\nright = "orders.customer_email"\n'
+    path.write_text(text)
+    return path
+
+
+def test_mask_verifies_its_own_output_and_records_it_in_the_report(
+    url: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = config_with_join(url, tmp_path)
+    report = tmp_path / "report.json"
+
+    assert main(["--config", str(config), "mask", "--url", url, "--report", str(report)]) == 0
+
+    assert "verification passed: 5 checks\n" in capsys.readouterr().out
+    assert json.loads(report.read_text())["verification_failed"] is False
+
+
+def test_a_mask_whose_output_fails_verification_exits_1_and_says_so(
+    fixture_schema: Engine, url: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # An order whose email no user carries: masking keeps it an orphan, so the join check
+    # after the run must fail even though every batch committed.
+    with fixture_schema.begin() as connection:
+        connection.execute(
+            sa.text("UPDATE orders SET customer_email = 'guest@example.com' WHERE id = 4")
+        )
+    config = config_with_join(url, tmp_path)
+    report = tmp_path / "report.json"
+    capsys.readouterr()
+
+    code = main(["--config", str(config), "mask", "--url", url, "--report", str(report)])
+
+    assert code == EXIT_RUNTIME
+    err = capsys.readouterr().err
+    assert err.endswith(
+        "error[E_MASK]: post-run verification: 1 of 5 checks failed; this copy must not be "
+        "used until re-created\n"
+    )
+    data = json.loads(report.read_text())
+    assert data["status"] == "completed"
+    assert data["verification_failed"] is True
+    assert "guest" not in err
