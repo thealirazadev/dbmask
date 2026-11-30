@@ -15,7 +15,7 @@ batch is never committed.
 
 from __future__ import annotations
 
-import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -38,6 +38,7 @@ from .audit import (
     utcnow,
 )
 from .config import MaskPlan
+from .cursor import decode_cursor, encode_cursor
 from .dialects import advisory_lock, batch_select, require_supported, update_batch
 from .errors import DbmaskError, ErrorCode
 from .introspect import SchemaModel
@@ -141,12 +142,12 @@ def _mask_table(
     ]
 
     total_rows = 0
-    last_pk: list[object] | None = None
+    last_pk: Sequence[object] | None = None
 
     # Resume from progress if this is a resume run
     if table_name in progress:
         progress_row = progress[table_name]
-        last_pk = json.loads(progress_row.last_pk)
+        last_pk = decode_cursor(progress_row.last_pk)
         total_rows = progress_row.rows_done
 
     # Need to get the SQLAlchemy table object
@@ -182,15 +183,16 @@ def _mask_table(
                 masked_row[name] = engine.mask(rule, row_dict.get(name), row_dict)
             masked_rows.append(masked_row)
 
-        # Write this batch and update progress in one transaction
-        update_batch(connection, sa_table, pk_names, masked_names, masked_rows)
-
-        # Update progress for this batch
+        # The cursor is encoded before anything is written, so a key type it cannot record
+        # fails the run with this batch untouched rather than mid-transaction.
         last_row = row_dicts[-1]
         last_pk = [last_row[name] for name in pk_names]
-        last_pk_json = json.dumps(last_pk)
+        cursor = encode_cursor(last_pk)
+
+        # Write this batch and update progress in one transaction
+        update_batch(connection, sa_table, pk_names, masked_names, masked_rows)
         total_rows += len(rows)
-        upsert_progress(connection, run_id, table_name, last_pk_json, total_rows)
+        upsert_progress(connection, run_id, table_name, cursor, total_rows)
 
         connection.commit()
         log_event(
