@@ -98,6 +98,21 @@ def advisory_lock(connection: Connection, database: str) -> Iterator[None]:
             log_event("mask.lock_release_failed", error=type(exc).__name__)
 
 
+def set_read_only(connection: Connection) -> None:
+    """Make every later transaction on this session read-only, so verify cannot write.
+
+    Session scoped on both databases, so it holds across the commits and rollbacks that
+    follow. It is committed, not rolled back: PostgreSQL undoes a SET made inside a
+    transaction that rolls back, which would leave the session writable without a word.
+    """
+    if require_supported(connection) == POSTGRESQL:
+        statement = sa.text("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+    else:
+        statement = sa.text("SET SESSION TRANSACTION READ ONLY")
+    connection.execute(statement)
+    connection.commit()
+
+
 def batch_select(
     table: sa.Table,
     pk_names: Sequence[str],
