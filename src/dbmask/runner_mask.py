@@ -257,6 +257,11 @@ def mask_plan(
 
             # Mask tables in alphabetical order
             for table_name in sorted(plan.tables.keys()):
+                if not plan.table_work(table_name, schema.tables[table_name].primary_key).masked:
+                    # Every column is a key or `keep`: reading the table would change nothing,
+                    # and on a large append-only table it is hours of pointless batches.
+                    log_event("mask.table_skipped", table=table_name, reason="nothing_to_mask")
+                    continue
                 rows = _mask_table(
                     connection,
                     strategy_engine,

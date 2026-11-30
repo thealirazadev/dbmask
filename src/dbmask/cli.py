@@ -211,8 +211,14 @@ def mask(
                 "fix the findings and re-run",
             )
         click.echo("dry run: would mask these tables in order:")
+        skipped = []
         for table_name in sorted(plan.tables.keys()):
-            click.echo(f"  {table_name}")
+            if plan.table_work(table_name, schema.tables[table_name].primary_key).masked:
+                click.echo(f"  {table_name}")
+            else:
+                skipped.append(table_name)
+        if skipped:
+            click.echo(f"would skip (nothing to mask): {', '.join(skipped)}")
         click.echo("no rows were read or written")
         return
 
