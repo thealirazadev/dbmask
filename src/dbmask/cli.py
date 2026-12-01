@@ -26,6 +26,7 @@ from .logging import log_event
 from .report import ReportData, write_report
 from .runner_mask import mask_plan
 from .strategies import StrategyEngine
+from .verify import verify_database
 
 SECRET_ENV: Final = "DBMASK_SECRET"
 MIN_SECRET_LENGTH: Final = 32
@@ -244,6 +245,12 @@ def mask(
 
             click.echo(f"masked {result.rows_masked} rows across {result.tables_done} tables")
 
+            # Post-run verification: the run is committed, so a failure here cannot be undone,
+            # only reported. The report still records it, and the exit code says the run failed.
+            outcome = verify_database(engine, plan, schema)
+            if outcome.passed:
+                click.echo(f"verification passed: {outcome.summary()}")
+
             # Write report if requested
             if report:
                 # The audit row is the record of this run; the report mirrors it.
@@ -259,8 +266,16 @@ def mask(
                     rows_masked=result.rows_masked,
                     started_at=run.started_at.isoformat() if run else "",
                     finished_at=utcnow().isoformat(),
+                    verification_failed=not outcome.passed,
                 )
                 write_report(report, report_data)
+
+            if not outcome.passed:
+                raise DbmaskError(
+                    ErrorCode.E_MASK,
+                    f"post-run verification: {outcome.summary()}; this copy must not be used "
+                    "until re-created",
+                )
     finally:
         engine.dispose()
 
@@ -306,10 +321,28 @@ def pump(
 @click.pass_context
 def verify(ctx: click.Context, url: str | None, source_url: str | None) -> None:
     """Re-check consistency of the masked database at --url. Read-only and repeatable."""
-    _plan(ctx)
+    plan = _plan(ctx)
     load_secret()
-    require_url(url, "DBMASK_URL", "--url")
-    _not_implemented("verify")
+    resolved = require_url(url, "DBMASK_URL", "--url")
+    # Same rule as check and mask: a URL outside the pattern is not even logged in to.
+    check_database_name(plan, database_name(resolved))
+    schema = read_schema(resolved)
+
+    engine = connect(resolved)
+    source = connect(source_url) if source_url else None
+    try:
+        outcome = verify_database(engine, plan, schema, source)
+    finally:
+        engine.dispose()
+        if source is not None:
+            source.dispose()
+
+    if not outcome.passed:
+        raise DbmaskError(
+            ErrorCode.E_VERIFY,
+            f"{outcome.summary()}; this copy must not be used until re-created",
+        )
+    click.echo(f"verification passed: {outcome.summary()}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

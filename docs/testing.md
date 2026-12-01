@@ -11,7 +11,7 @@
   enforcement are exactly the things a stand-in would fake.
 - **End-to-end via the CLI.** The highest-value tests invoke `dbmask` through Click's
   `CliRunner` (and a few via `subprocess` for exit-code truth) against the dockerized fixture:
-  init -> check -> mask as an operator would run them (verify joins once it is implemented).
+  init -> check -> mask -> verify as an operator would run them.
 - **Determinism is tested structurally**: outputs compared across two separately constructed
   engines (never within one process's cache), across the two modes (mask vs pump), and across
   the two dialects.

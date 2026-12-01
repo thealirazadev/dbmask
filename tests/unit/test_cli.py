@@ -7,7 +7,14 @@ from pathlib import Path
 import pytest
 
 from dbmask.cli import MIN_SECRET_LENGTH, SECRET_ENV, load_secret, main
-from dbmask.errors import EXIT_CONFIG, EXIT_OK, EXIT_RUNTIME, DbmaskError, ErrorCode
+from dbmask.errors import (
+    EXIT_CONFIG,
+    EXIT_OK,
+    EXIT_RUNTIME,
+    EXIT_SAFETY,
+    DbmaskError,
+    ErrorCode,
+)
 
 SECRET = "unit-test-secret-of-at-least-32-chars"
 
@@ -83,17 +90,24 @@ def test_unknown_command_is_a_usage_error(capsys: pytest.CaptureFixture[str]) ->
     assert capsys.readouterr().err.startswith("error[E_CONFIG]: ")
 
 
-def test_database_commands_report_not_implemented(
+def test_verify_refuses_a_database_outside_the_safety_pattern_before_connecting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv(SECRET_ENV, SECRET)
-    monkeypatch.setenv("DBMASK_URL", "postgresql+psycopg://u:p@localhost:5432/app_staging")
-    # mask and pump are now implemented and will try to connect; connection will fail
-    # verify still reports not implemented
-    assert main(["--config", str(write_config(tmp_path)), "verify"]) == EXIT_RUNTIME
+    # Port 1 is never listening: getting past the pattern would surface as E_CONNECT.
+    monkeypatch.setenv("DBMASK_URL", "postgresql+psycopg://u:p@localhost:1/app_prod")
+    assert main(["--config", str(write_config(tmp_path)), "verify"]) == EXIT_SAFETY
     err = capsys.readouterr().err
-    assert err == "error[E_INTERNAL]: verify is not implemented yet\n"
+    assert err.startswith('error[E_SAFETY]: database "app_prod" does not match')
     assert "u:p" not in err
+
+
+def test_verify_without_a_url_is_a_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(SECRET_ENV, SECRET)
+    assert main(["--config", str(write_config(tmp_path)), "verify"]) == EXIT_CONFIG
+    assert "DBMASK_URL" in capsys.readouterr().err
 
 
 def test_pump_reports_not_implemented_without_roadmap_wording(

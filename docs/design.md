@@ -62,7 +62,9 @@ mask.table_done table=users rows=182304
 mask.completed run_id=3f2a... rows=214887
 ```
 
-Post-run verification (`verify.*` lines) is designed but not implemented yet.
+After the last batch, `mask` runs the same checks as `verify` and logs one
+`verify.check_passed` or `verify.check_failed` line per check, then prints
+`verification passed: N checks` or fails with `error[E_MASK]: post-run verification: ...`.
 
 Failure ends with exactly one stderr line, after any findings:
 `error[E_SAFETY]: database "app_prod" does not match safety.database_name_pattern "_(staging|masked)$"`.

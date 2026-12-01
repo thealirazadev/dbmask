@@ -1,8 +1,8 @@
 # Architecture - dbmask
 
-Status: `init`, `check` and `mask` are implemented as described here. `pump` (`runner_pump.py`)
-and `verify` (`verify.py`), including post-run verification, are designed below but not built
-yet; their CLI commands exit with a "not implemented yet" error.
+Status: `init`, `check`, `mask` and `verify` (`verify.py`, standalone and after every `mask`)
+are implemented as described here. `pump` (`runner_pump.py`) is designed below but not built yet;
+its CLI command exits with a "not implemented yet" error.
 
 ## Tech stack with rationale
 
@@ -239,8 +239,10 @@ impossible.
       PK. Same transaction: upsert `dbmask_progress`. Commit.
 6. Finish: set audit row `completed` with `rows_masked` and `finished_at`; write the report if
    requested. On any failure the open batch is rolled back first, then the audit row is set
-   `failed`. Post-run verification (below) is designed but not implemented yet; when it lands, a
-   verification failure will set status `failed` and exit 1 even though writes committed.
+   `failed`. Post-run verification (below) then runs; a failure exits 1 with `E_MASK` even though
+   the writes committed, and the report records `verification_failed: true`. The audit row stays
+   `completed` on purpose: a `failed` row would be eligible for `--resume`, which finds every
+   table done and would mark the unverified copy completed without a word.
 
 ### pump (source -> target)
 
@@ -262,12 +264,24 @@ impossible.
 
 ### verify (standalone and post-run)
 
-1. Declared FKs: `SELECT count(*) FROM child LEFT JOIN parent ... WHERE parent.pk IS NULL AND
-   child.fk IS NOT NULL` per FK; any orphan count > 0 fails.
-2. Configured `[[verify.joins]]` pairs: same orphan scan over the logical pair.
-3. Unique indexes covering masked columns: `GROUP BY ... HAVING count(*) > 1` re-check.
-4. Pump only: `count(*)` equality per table between source and target.
-5. Output: counts only; never an offending value, never a PK value.
+1. Declared FKs: `SELECT count(*) FROM child WHERE child.fk IS NOT NULL AND NOT EXISTS (SELECT
+   ... FROM parent WHERE parent.pk = child.fk)` per FK; any orphan count > 0 fails. A key with any
+   NULL column is skipped (MATCH SIMPLE); a key into a table outside the introspected schema is
+   skipped with a `verify.check_skipped` line.
+2. Configured `[[verify.joins]]` pairs: same orphan scan over the logical pair, the right side
+   playing the child. NOT EXISTS rather than a LEFT JOIN, because a logical left side need not be
+   unique and a join would multiply rows into a false count. A pair whose orphans already exist
+   in production fails too: masking preserves an orphan, it never repairs one.
+3. Unique indexes covering masked columns: `GROUP BY ... HAVING count(*) > 1` re-check, counted in
+   duplicate groups; rows with a NULL key part are exempt, as they are from the index. Expression
+   indexes are skipped (the database still enforces them).
+4. With `--source-url` (and in pump): `count(*)` equality per configured table between source
+   and target.
+5. Both sessions are switched to read-only before the first query and discarded afterwards
+   instead of returned to the pool.
+6. Output: counts only; never an offending value, never a PK value. `mask` runs checks 1 to 3
+   after its last batch commits; a failure there sets `verification_failed` in the report and
+   exits 1 with `E_MASK`, because the rewritten copy can no longer be trusted.
 
 ## Failure modes and handling
 
