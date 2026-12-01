@@ -33,6 +33,7 @@ from .audit import (
     incomplete_run,
     insert_run,
     read_progress,
+    rows_done,
     secret_fingerprint,
     upsert_progress,
     utcnow,
@@ -291,8 +292,10 @@ def mask_plan(
             # a half-written batch without its progress row (MySQL), or fail on the aborted
             # transaction and hide the original error (PostgreSQL).
             connection.rollback()
-            # Mark the run as failed
-            finish_run(connection, run_id, STATUS_FAILED, 0)
+            # Mark the run as failed, with the rows its committed batches already rewrote:
+            # the copy is partly masked, and the audit row must not claim it is untouched.
+            committed = rows_done(connection, run_id)
+            finish_run(connection, run_id, STATUS_FAILED, committed)
             connection.commit()
-            log_event("mask.failed", run_id=run_id, error=type(exc).__name__)
+            log_event("mask.failed", run_id=run_id, rows=committed, error=type(exc).__name__)
             raise

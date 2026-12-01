@@ -50,7 +50,7 @@ def events() -> list[str]:
 @pytest.fixture
 def fake_db(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> dict[str, Any]:
     """Replace every database touchpoint in runner_mask; returns knobs for the test."""
-    state: dict[str, Any] = {"completed": None, "mask_error": None}
+    state: dict[str, Any] = {"completed": None, "mask_error": None, "committed": 0}
 
     @contextmanager
     def lock(connection: object, database: str) -> Iterator[None]:
@@ -76,6 +76,11 @@ def fake_db(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> dict[str, Any
 
     def finish_run(connection: object, run_id: str, status: str, rows: int) -> None:
         events.append(f"finish:{status}")
+        state["finished_rows"] = rows
+
+    def rows_done(connection: object, run_id: str) -> int:
+        state["counted_after"] = list(events)
+        return state["committed"]
 
     monkeypatch.setattr(runner_mask, "require_supported", lambda connection: "postgresql")
     monkeypatch.setattr(runner_mask, "advisory_lock", lock)
@@ -85,6 +90,7 @@ def fake_db(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> dict[str, Any
     monkeypatch.setattr(runner_mask, "insert_run", lambda c, **kw: events.append("insert_run"))
     monkeypatch.setattr(runner_mask, "_mask_table", mask_table)
     monkeypatch.setattr(runner_mask, "finish_run", finish_run)
+    monkeypatch.setattr(runner_mask, "rows_done", rows_done)
     return state
 
 
@@ -134,6 +140,18 @@ def test_allow_remasked_masks_an_already_masked_database(
     assert result.rows_masked == 3
     assert "insert_run" in events
     assert "finish:completed" in events
+
+
+def test_a_failed_run_records_the_rows_its_committed_batches_rewrote(
+    events: list[str], fake_db: dict[str, Any]
+) -> None:
+    fake_db["mask_error"] = RuntimeError("crash after some batches")
+    fake_db["committed"] = 42
+    with pytest.raises(RuntimeError, match="crash after"):
+        run(events)
+    assert fake_db["finished_rows"] == 42
+    # Counted after the rollback, so the discarded open batch is not included.
+    assert fake_db["counted_after"][-1] == "rollback"
 
 
 def test_a_failed_run_rolls_back_the_open_batch_before_recording_failure(
