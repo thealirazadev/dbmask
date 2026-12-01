@@ -1,5 +1,6 @@
 """What a mask run touches: tables with nothing to mask are skipped, not scanned."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -24,16 +25,17 @@ def url(fixture_schema: Engine, monkeypatch: pytest.MonkeyPatch) -> str:
 
 @pytest.fixture
 def config(url: str, tmp_path: Path) -> Path:
-    # init leaves order_items with keys and keep columns only (sku and note match no PII
-    # pattern), which makes it the keep-only table under test.
+    # init flags order_items.note as free text; keeping it leaves order_items with keys and
+    # keep columns only (sku matches no PII pattern), the keep-only table under test.
     path = tmp_path / "dbmask.toml"
     assert main(["init", "--url", url, "-o", str(path)]) == EXIT_OK
-    path.write_text(
-        path.read_text().replace(
-            'customer_email = "fake_email"',
-            'customer_email = { strategy = "fake_email", unique = true }',
-        )
+    text = path.read_text().replace(
+        'customer_email = "fake_email"',
+        'customer_email = { strategy = "fake_email", unique = true }',
     )
+    text, kept = re.subn(r"(?m)^note(\s*)= .*$", r'note\1= "keep"', text)
+    assert kept == 1
+    path.write_text(text)
     return path
 
 
