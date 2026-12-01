@@ -10,7 +10,7 @@ exit codes and the report JSON, not on prose output.
 
 | Variable | Required by | Purpose |
 |---|---|---|
-| `DBMASK_SECRET` | check, mask, pump, verify | Project secret, >= 32 chars. Env-only; no flag exists. |
+| `DBMASK_SECRET` | check, mask, pump, verify | Project secret, >= 32 chars, not a placeholder, >= 8 distinct chars, not a repeated sequence. Env-only; no flag exists. |
 | `DBMASK_URL` | fallback for `--url` | Database URL for init/check/mask/verify. |
 | `DBMASK_SOURCE_URL` | fallback for `--source-url` | Pump source; also verify's count reference. |
 | `DBMASK_TARGET_URL` | fallback for `--target-url` | Pump target. |
@@ -39,7 +39,7 @@ only, never cell values, never secrets, never full URLs with passwords.
 
 | Exit | Code | When |
 |---|---|---|
-| 2 | `E_CONFIG` | TOML unparseable, unknown key/strategy/option, secret missing or under 32 chars, bad flag combination. |
+| 2 | `E_CONFIG` | TOML unparseable, unknown key/strategy/option, secret missing, under 32 chars or trivially weak, bad flag combination. |
 | 1 | `E_CONNECT` | Connection or authentication failure to any database. |
 | 3 | `E_DRIFT` | Config/schema mismatch in either direction, or compatibility findings, from check or a run preflight. |
 | 4 | `E_SAFETY` | Safety-pattern mismatch, already-masked copy, incomplete run without `--resume`, fingerprint mismatch on resume, advisory lock busy, non-empty pump target. |
