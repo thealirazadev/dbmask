@@ -223,3 +223,18 @@ def read_progress(connection: Connection, run_id: str) -> dict[str, ProgressRow]
             ).where(progress_table.c.run_id == run_id)
         ).all()
     return {row[0]: ProgressRow(*row) for row in rows}
+
+
+def rows_done(connection: Connection, run_id: str) -> int:
+    """Rows in committed batches of a run, summed over its tables.
+
+    Each table's progress row is written in the same transaction as the batch it records,
+    so this is exactly what is already rewritten, including batches from before a resume.
+    """
+    with _guard(f"reading {PROGRESS_TABLE}"):
+        total = connection.execute(
+            sa.select(sa.func.coalesce(sa.func.sum(progress_table.c.rows_done), 0)).where(
+                progress_table.c.run_id == run_id
+            )
+        ).scalar_one()
+    return int(total)
