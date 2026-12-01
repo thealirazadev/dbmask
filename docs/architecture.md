@@ -75,7 +75,11 @@ The heart of the tool. For a non-NULL input value:
    The strategy family is part of the message (domain separation): a string masked as a name and
    the same string masked as an email produce uncorrelated outputs.
 3. **Generate**: `faker.seed_instance(seed)` then call the family's provider (`email()`,
-   `name()`, `phone_number()`, `address()`). `hash` skips Faker: output is the full 64-character hex
+   `name()`, `address()`). `fake_phone` draws from the same seeded generator but never uses
+   Faker's `phone_number()`, which produces real, dialable numbers: it writes numbers from ranges
+   reserved for fiction (`NXX-555-01xx` for `en_US`/`en_CA`, ACMA `5550`/`7010` blocks for
+   `en_AU`, Ofcom drama blocks for `en_GB`, and `+1 NXX-555-01xx` for any other locale; see
+   `phones.py`). `hash` skips Faker: output is the full 64-character hex
    HMAC digest, never truncated (a shorter digest weakens uniqueness); `check` reports a column
    shorter than 64 characters as incompatible so the operator picks another strategy. `redact` returns the fixed configured string; `null` returns
    NULL; `keep` returns the input; `template` renders `"{placeholder}"` substitutions from
