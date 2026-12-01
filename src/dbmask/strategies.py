@@ -27,6 +27,7 @@ from .config import (
     template_placeholders,
 )
 from .errors import DbmaskError, ErrorCode
+from .phones import generator_for
 
 FAKE_FAMILIES: Final = ("fake_email", "fake_name", "fake_phone", "fake_address")
 
@@ -106,6 +107,9 @@ class StrategyEngine:
         self._mac = hmac.new(secret.encode("utf-8"), digestmod=hashlib.sha256)
         self._faker = Faker(locale)
         self.locale = locale
+        # Faker's phone providers draw random digits in real numbering plans, so a masked
+        # number could ring a real person; `fake_phone` uses reserved fictional ranges.
+        self._phone = generator_for(locale)
         # Production data repeats heavily (one address appears in many rows), so the cache
         # makes CPU cost proportional to distinct values rather than to rows. It only ever
         # holds generated values, keyed by family and normalized input.
@@ -146,7 +150,7 @@ class StrategyEngine:
         if family == "fake_name":
             return self._faker.name()
         if family == "fake_phone":
-            return self._faker.phone_number()
+            return self._phone(self._faker.random)
         return self._faker.address()
 
     def _render_template(self, rule: ColumnRule, row: Mapping[str, object] | None) -> str:
