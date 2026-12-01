@@ -127,6 +127,15 @@ on the aborted transaction and hide the original error.
 All SQL is SQLAlchemy Core with bound parameters and quoted identifiers, and the few raw `text()`
 constructs live only in `dialects.py`.
 
+The cursor in `dbmask_progress.last_pk` is a JSON array, but primary keys are often not JSON
+types: a UUID, NUMERIC or timestamp key made the first batch fail with a `TypeError`, so tables
+keyed that way could not be masked at all. `cursor.py` stores JSON-native values as themselves
+(the only form older versions wrote, so their progress rows still resume) and every other key
+type as `{"$dbmask": "<kind>", "value": "<text>"}`, decoded back to the same Python type so the
+resumed comparison binds with the column's own type. The cursor is encoded before the batch is
+written, so an unsupported key type fails the run with nothing half-written, and the error names
+the type, never the value.
+
 ## 9. One runner per database, enforced with a session lock
 
 The whole run holds a session-scoped advisory lock (`pg_try_advisory_lock` on a key derived from

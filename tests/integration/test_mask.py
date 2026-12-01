@@ -1,7 +1,11 @@
 """In-place mask end to end against real PostgreSQL and MySQL, through the CLI."""
 
 import json
+from collections.abc import Iterator
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 import sqlalchemy as sa
@@ -181,3 +185,75 @@ def test_a_second_process_is_refused_while_the_lock_is_held(
     with fixture_schema.connect() as other, advisory_lock(other, fixture_schema.url.database):
         assert main(["--config", str(config), "mask", "--url", url]) == 4
     assert rows(fixture_schema, "users") == before
+
+
+# Primary key types that JSON cannot hold natively. PostgreSQL hands back UUID, Decimal and
+# datetime objects for them; MySQL stores the UUID as CHAR(32) but still returns Decimal
+# and datetime.
+ledger_metadata = sa.MetaData()
+ledger_table = sa.Table(
+    "ledger",
+    ledger_metadata,
+    sa.Column("booked_at", sa.DateTime, primary_key=True),
+    sa.Column("amount", sa.Numeric(12, 2), primary_key=True),
+    sa.Column("ref", sa.Uuid, primary_key=True),
+    sa.Column("payer_email", sa.String(120), nullable=False),
+)
+LEDGER_ROWS = [
+    {
+        "booked_at": datetime(2026, 3, 1, 9, 30, second),
+        "amount": Decimal(f"{second}.25"),
+        "ref": UUID(int=second * 7919),
+        "payer_email": f"payer{second}@example.com",
+    }
+    for second in range(1, 6)
+]
+
+
+@pytest.fixture
+def ledger(fixture_schema: Engine) -> Iterator[Engine]:
+    with fixture_schema.begin() as connection:
+        ledger_metadata.drop_all(connection, checkfirst=True)
+        ledger_metadata.create_all(connection)
+        connection.execute(sa.insert(ledger_table), LEDGER_ROWS)
+    try:
+        yield fixture_schema
+    finally:
+        with fixture_schema.begin() as connection:
+            ledger_metadata.drop_all(connection, checkfirst=True)
+
+
+def ledger_rows(engine: Engine) -> list[dict]:
+    with engine.connect() as conn:
+        return [dict(r._mapping) for r in conn.execute(sa.select(ledger_table).order_by("ref"))]
+
+
+def test_resume_works_on_uuid_decimal_and_datetime_primary_keys(
+    ledger: Engine, url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dbmask import runner_mask
+    from tests.conftest import _reset
+
+    path = tmp_path / "dbmask.toml"
+    assert main(["init", "--url", url, "-o", str(path)]) == EXIT_OK
+    small_batches(path)
+    args = ["--config", str(path), "mask", "--url", url]
+
+    assert main(args) == EXIT_OK
+    expected = ledger_rows(ledger)
+    assert {row["payer_email"] for row in expected}.isdisjoint(
+        row["payer_email"] for row in LEDGER_ROWS
+    )
+
+    # A fresh restore: the fixture tables and bookkeeping reset, the ledger reseeded.
+    _reset(ledger)
+    with ledger.begin() as connection:
+        connection.execute(sa.delete(ledger_table))
+        connection.execute(sa.insert(ledger_table), LEDGER_ROWS)
+    real = runner_mask.update_batch
+    crash_after(monkeypatch, 3)
+    assert main(args) != EXIT_OK
+    monkeypatch.setattr(runner_mask, "update_batch", real)
+
+    assert main([*args, "--resume"]) == EXIT_OK
+    assert ledger_rows(ledger) == expected
