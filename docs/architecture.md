@@ -230,10 +230,12 @@ impossible.
 4. Insert the audit row (`running`). On `--resume`: reuse the newest incomplete run after
    verifying `config_hash` and `secret_fingerprint` match; mismatch -> `E_SAFETY` (a resumed run
    with a different config or secret would mask the remainder inconsistently).
-5. Per table (alphabetical), per batch:
-   a. `SELECT pk_cols, masked_cols FROM t WHERE (pk) > (last_pk) ORDER BY pk LIMIT batch_size`
-      (row-value comparison covers composite PKs; on resume, `last_pk` comes from
-      `dbmask_progress`).
+5. Per table (alphabetical), per batch. A table whose columns are all keys or `keep` is skipped
+   with a `mask.table_skipped` line, gets no progress row and adds nothing to `rows_masked`;
+   `--dry-run` lists it under "would skip".
+   a. `SELECT pk_cols, masked_cols, template_inputs FROM t WHERE (pk) > (last_pk) ORDER BY pk
+      LIMIT batch_size` (row-value comparison covers composite PKs; on resume, `last_pk` comes
+      from `dbmask_progress`). `keep` columns no template reads are never fetched.
    b. Compute masked values in memory via the strategy cache.
    c. Write the batch: PostgreSQL `UPDATE ... FROM (VALUES ...)`; MySQL `executemany` UPDATE by
       PK. Same transaction: upsert `dbmask_progress`. Commit.

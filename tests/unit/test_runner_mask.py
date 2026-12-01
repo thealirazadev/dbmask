@@ -145,3 +145,38 @@ def test_a_failed_run_rolls_back_the_open_batch_before_recording_failure(
     failed = events.index(f"finish:{STATUS_FAILED}")
     assert events[failed - 1] == "rollback"
     assert events[failed + 1] == "commit"
+
+
+def test_a_table_with_nothing_to_mask_is_never_scanned(
+    events: list[str], fake_db: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan = make_plan(
+        {
+            "users": {"id": "keep", "email": "fake_email"},
+            "events": {"id": "keep", "payload": "keep"},
+        }
+    )
+    schema = make_schema(
+        make_table(
+            "users",
+            [make_column("users", "id"), make_column("users", "email")],
+            primary_key=("id",),
+        ),
+        make_table(
+            "events",
+            [make_column("events", "id"), make_column("events", "payload")],
+            primary_key=("id",),
+        ),
+    )
+
+    result = runner_mask.mask_plan(
+        RecordingConnection(events),  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        plan,
+        schema,
+        SECRET,
+    )
+
+    assert events.count("mask_table") == 1
+    assert (result.tables_done, result.rows_masked) == (1, 3)
+    assert "mask.table_skipped table=events reason=nothing_to_mask" in capsys.readouterr().err

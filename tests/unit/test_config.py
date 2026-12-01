@@ -9,6 +9,7 @@ import pytest
 
 from dbmask.config import build_plan, load_plan
 from dbmask.errors import EXIT_CONFIG, DbmaskError, ErrorCode
+from tests.conftest import make_plan
 
 VALID: dict[str, Any] = {
     "project": {"locale": "en_US"},
@@ -162,3 +163,35 @@ def test_load_plan_reads_a_file(tmp_path: Path) -> None:
     assert plan.tables["users"]["email"].strategy == "fake_email"
     assert plan.database_name_pattern == "_staging$"
     assert [rule.ref for rule in plan.rules()] == ["users.email", "users.id"]
+
+
+def test_table_work_reads_keys_masked_columns_and_template_inputs_only() -> None:
+    plan = make_plan(
+        {
+            "users": {
+                "id": "keep",
+                "email": "fake_email",
+                "body": "keep",
+                "region": "keep",
+                "username": {"strategy": "template", "template": "user_{id}_{region}"},
+                "handle": {"strategy": "template", "template": "{region}-{id}"},
+                "note": "null",
+            }
+        }
+    )
+
+    work = plan.table_work("users", ("id",))
+
+    # Rules come back in name order from the config loader.
+    assert work.masked == ("email", "handle", "note", "username")
+    # body is keep and read by nothing: never fetched. region is read by two templates and
+    # fetched once; id is the key and a template input, and is fetched once too.
+    assert work.select == ("id", "email", "handle", "note", "username", "region")
+
+
+def test_table_work_of_a_keep_only_table_masks_nothing() -> None:
+    plan = make_plan({"events": {"id": "keep", "payload": "keep"}})
+
+    work = plan.table_work("events", ("id",))
+
+    assert work.masked == ()
