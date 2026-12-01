@@ -63,11 +63,13 @@ def test_init_writes_a_config_that_passes_check(
     assert main(["init", "--url", url, "-o", str(path)]) == EXIT_OK
     written = capsys.readouterr().out
     assert "introspected 4 tables, 25 columns" in written
-    assert "flagged 11 pii columns by name pattern" in written
+    # 11 by name pattern, plus the two free-text note columns.
+    assert "flagged 13 pii columns by name, free text and JSON type" in written
 
     text = path.read_text(encoding="utf-8")
     assert '# pii: name matches pattern "email"' in text
     assert '# pii: name matches pattern "name"' in text
+    assert '# pii: free-text column, name matches pattern "free_text"' in text
 
     assert main(["--config", str(path), "check", "--url", url]) == EXIT_OK
     assert "drift: none. compatibility: ok. safety pattern: matched." in capsys.readouterr().out

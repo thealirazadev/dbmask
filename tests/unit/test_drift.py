@@ -74,11 +74,33 @@ def test_unconfigured_pii_column_is_a_pii_finding_naming_the_pattern() -> None:
 
 def test_unconfigured_non_pii_column_is_plain_drift() -> None:
     table = users_table()
-    table.columns["gift_note"] = make_column("users", "gift_note")
+    table.columns["gift_wrap"] = make_column("users", "gift_wrap")
     finding = only(find_findings(make_plan(CLEAN_CONFIG), make_schema(table)))
     assert finding.severity == SEVERITY_DRIFT
-    assert finding.subject == "users.gift_note"
+    assert finding.subject == "users.gift_wrap"
     assert "add a strategy or explicit keep" in finding.message
+
+
+def test_unconfigured_free_text_column_is_a_pii_finding() -> None:
+    # A notes column added by a migration holds whatever support staff typed; it must not
+    # read as ordinary drift that a reviewer waves through with keep.
+    table = users_table()
+    table.columns["gift_note"] = make_column("users", "gift_note", type_name="TEXT", length=None)
+    finding = only(find_findings(make_plan(CLEAN_CONFIG), make_schema(table)))
+    assert finding.severity == SEVERITY_PII
+    assert finding.subject == "users.gift_note"
+    assert "free-text column" in finding.message
+
+
+def test_unconfigured_json_column_is_a_pii_finding_whatever_its_name() -> None:
+    table = users_table()
+    table.columns["preferences"] = make_column(
+        "users", "preferences", family="json", type_name="JSONB", length=None
+    )
+    finding = only(find_findings(make_plan(CLEAN_CONFIG), make_schema(table)))
+    assert finding.severity == SEVERITY_PII
+    assert finding.subject == "users.preferences"
+    assert "JSON column" in finding.message
 
 
 def test_configured_column_missing_from_schema_is_stale_config() -> None:
@@ -293,7 +315,7 @@ def test_verify_join_referencing_a_column_outside_the_schema_is_drift() -> None:
 def test_findings_are_ordered_pii_then_drift_then_compat() -> None:
     table = users_table()
     table.columns["ssn"] = make_column("users", "ssn", nullable=False)
-    table.columns["gift_note"] = make_column("users", "gift_note")
+    table.columns["gift_wrap"] = make_column("users", "gift_wrap")
     config = {"users": {**CLEAN_CONFIG["users"], "email": "fake_email"}}
     findings = find_findings(make_plan(config), make_schema(table), MODE_ALL)
     assert [finding.severity for finding in findings] == [

@@ -7,6 +7,12 @@ path, which is the one thing this tool exists to avoid.
 The patterns err toward false positives on purpose (`file_name` matches `name`). The cost
 of a false positive is one explicit `keep` in the config; the cost of a false negative is
 unmasked PII in staging, so a pattern is never narrowed just to reduce noise.
+
+Two kinds of column carry PII whatever they are called, so they are flagged by content
+shape rather than by a PII name: free-text columns (`notes`, `comment`, `message`, ...),
+where support staff and users type names, phone numbers and addresses, and JSON columns,
+whose documents routinely embed a whole customer profile. Neither can be masked field by
+field, so init proposes wiping them and the operator keeps the ones that are safe.
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ from .logging import scrub_password, scrub_url
 OWNED_TABLES: Final = frozenset({"dbmask_audit", "dbmask_progress"})
 
 TEXT_FAMILY: Final = "text"
+JSON_FAMILY: Final = "json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,12 +65,48 @@ PII_PATTERNS: Final = (
 )
 
 
+# Content patterns: checked only after every name pattern missed, and only for columns
+# of the matching type family. A free-text name on an integer (`message_count`) is not
+# free text, and a JSON column needs no particular name to hold a profile.
+FREE_TEXT_PATTERN: Final = _pattern(
+    "free_text",
+    r"note|comment|remark|memo|message|body|(^|_)bio(_|$)|description|feedback|payload"
+    r"|free_?text",
+    "redact",
+)
+# Flagged by type alone; `(?!)` never matches, so the name plays no part.
+JSON_PATTERN: Final = _pattern("json", r"(?!)", "null")
+
+CONTENT_PATTERNS: Final = (FREE_TEXT_PATTERN, JSON_PATTERN)
+
+
 def match_pii(column_name: str) -> PiiPattern | None:
     """The first PII pattern the column name matches, or None."""
     for pattern in PII_PATTERNS:
         if pattern.regex.search(column_name):
             return pattern
     return None
+
+
+def classify(column_name: str, family: str) -> PiiPattern | None:
+    """The PII pattern for a column: a name pattern first, then its content shape."""
+    named = match_pii(column_name)
+    if named is not None:
+        return named
+    if family == JSON_FAMILY:
+        return JSON_PATTERN
+    if family == TEXT_FAMILY and FREE_TEXT_PATTERN.regex.search(column_name):
+        return FREE_TEXT_PATTERN
+    return None
+
+
+def pii_reason(label: str) -> str:
+    """Why a column was flagged, for finding messages and init comments."""
+    if label == JSON_PATTERN.label:
+        return "JSON column, its documents can hold any PII"
+    if label == FREE_TEXT_PATTERN.label:
+        return f'free-text column, name matches pattern "{label}"'
+    return f'name matches pattern "{label}"'
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,11 +298,12 @@ def _named_columns(raw: object) -> tuple[str, ...]:
 
 def _column(table: str, raw: dict[str, Any]) -> ColumnInfo:
     column_type = raw["type"]
-    pattern = match_pii(raw["name"])
+    family = type_family(column_type)
+    pattern = classify(raw["name"], family)
     return ColumnInfo(
         table=table,
         name=raw["name"],
-        family=type_family(column_type),
+        family=family,
         type_name=str(column_type),
         length=getattr(column_type, "length", None),
         nullable=bool(raw.get("nullable", True)),
@@ -271,6 +315,9 @@ def type_family(column_type: sa.types.TypeEngine[Any]) -> str:
     """Coarse type family used for strategy compatibility. Text is the only one that masks."""
     if isinstance(column_type, sa.String):
         return TEXT_FAMILY
+    if isinstance(column_type, sa.JSON):
+        # PostgreSQL JSON and JSONB and MySQL JSON all subclass sa.JSON.
+        return JSON_FAMILY
     if isinstance(column_type, sa.Boolean):
         return "boolean"
     if isinstance(column_type, sa.Integer):
