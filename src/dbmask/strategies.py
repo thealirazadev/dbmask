@@ -84,10 +84,11 @@ def apply_unique_suffix(value: str, digest: bytes) -> str:
 
 
 def normalize(family: str, value: str) -> str:
-    """Input form the HMAC is taken over.
+    """Input form the generated value is seeded from.
 
     `fake_email` folds case and surrounding whitespace so that case variants of one real
     address converge on a single fake address; every other family uses the exact string.
+    The unique suffix is not taken over this form (see `StrategyEngine.mask`).
     """
     if family == "fake_email":
         return value.strip().lower()
@@ -187,4 +188,12 @@ class StrategyEngine:
             masked = digest.hex()
         else:
             masked = self._generate(rule.strategy, normalized, digest)
-        return apply_unique_suffix(masked, digest) if rule.unique else masked
+        if not rule.unique:
+            return masked
+        # The suffix is keyed on the exact input, not the folded one. A unique index that
+        # compares exactly (PostgreSQL's default) can hold `A@x.com` and `a@x.com` side by
+        # side; folded, both would get the same address and the same suffix and the run
+        # would die on a unique violation partway through. For input that is already in
+        # folded form the two digests are the same, so that output is unchanged.
+        exact = digest if text == normalized else self._digest(rule.strategy, text)
+        return apply_unique_suffix(masked, exact)

@@ -15,6 +15,7 @@ from dbmask.strategies import (
     MAX_OUTPUT_LENGTH,
     UNIQUE_SUFFIX_LENGTH,
     StrategyEngine,
+    apply_unique_suffix,
     max_output_length,
     normalize,
 )
@@ -147,6 +148,34 @@ def test_unique_suffix_is_deterministic_and_distinguishes_inputs() -> None:
     first = engine().mask(unique_email, "alice@example.com")
     assert first == engine().mask(unique_email, "alice@example.com")
     assert first != engine().mask(unique_email, "bob@example.com")
+
+
+def test_unique_email_case_variants_share_a_base_but_not_a_suffix() -> None:
+    # An exact-compare unique index (PostgreSQL) can hold both variants; folding them onto
+    # one suffix made the second row a unique violation partway through the run.
+    unique_email = rule("fake_email", unique=True)
+    variants = ["alice@example.com", "Alice@example.com", "ALICE@EXAMPLE.COM", " alice@example.com"]
+    masked = [engine().mask(unique_email, variant) for variant in variants]
+    assert len(set(masked)) == len(variants)
+    bases = {str(value).rsplit("-", 1)[0] for value in masked}
+    assert bases == {str(engine().mask(rule("fake_email"), "alice@example.com")).split("@")[0]}
+
+
+def test_unique_email_suffix_is_unchanged_for_already_folded_input() -> None:
+    # Folded input keys the suffix on the same digest as before, so masked copies made by
+    # earlier versions keep their values for the common, already-lowercase case.
+    secret_engine = engine()
+    value = "alice@example.com"
+    digest = secret_engine._digest("fake_email", value)
+    plain = secret_engine.mask(rule("fake_email"), value)
+    assert isinstance(plain, str)
+    expected = apply_unique_suffix(plain, digest)
+    assert secret_engine.mask(rule("fake_email", unique=True), value) == expected
+
+
+def test_non_unique_email_case_variants_still_converge() -> None:
+    email = rule("fake_email")
+    assert engine().mask(email, "Alice@Example.com") == engine().mask(email, "alice@example.com")
 
 
 def test_redact_with_unique_still_separates_rows() -> None:

@@ -17,7 +17,13 @@ is what makes `users.email` and `orders.customer_email` mask to the same address
 logical joins intact. The family is part of the HMAC message (with a separator byte) for domain
 separation, so one string masked as a name and as an email gives uncorrelated results.
 `fake_email` folds case and surrounding whitespace before hashing so case variants of one address
-converge; other families hash the exact string. NULL passes through every strategy, and `hash`
+converge; other families hash the exact string. The `unique` suffix is the exception: it is keyed
+on the exact input. PostgreSQL's unique index compares exactly and can hold `A@x.com` next to
+`a@x.com`, and a folded suffix gave both rows the same value, so the run died on a unique
+violation after earlier tables were already rewritten. The two variants now share a fake base
+address and differ in the suffix. For input that is already folded the suffix is unchanged. The
+cost is on MySQL's case-insensitive collations: a join between `A@x.com` and `a@x.com` matched
+before masking, and with `unique = true` on both sides it no longer matches after. NULL passes through every strategy, and `hash`
 is keyed rather than a bare SHA-256, because an unkeyed hash of low-entropy PII is a lookup table.
 Faker is pinned exactly in `pyproject.toml` because its data changes alter masked output between
 releases. The trade-off is stated plainly in the README: deterministic masking is
