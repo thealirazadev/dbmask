@@ -44,7 +44,12 @@ seen-set would guarantee uniqueness but caps table size at available RAM and is 
 which breaks resume. Below roughly 16M distinct values a suffix collision is negligible, and a
 residual one fails loudly at the unique index instead of being hidden. The suffix is not added to
 `template` output: a template renders from key or `keep` columns and is already unique by
-construction, so a suffix would only damage the readable value. Because Faker's pools are small
+construction, so a suffix would only damage the readable value. That claim used to be taken on
+trust: `"u_{region}"` under a unique index passed `check` and collided on the second row from the
+same region, partway through the run. `check` now requires a template under a unique index to
+reference the whole primary key, or a NOT NULL `keep` column with its own single-column unique
+index, with literal text between placeholders (`"{a}{b}"` renders the keys (1, 12) and (11, 2)
+as the same string). Because Faker's pools are small
 (duplicate fake emails are near certain at scale), the suffix is what makes masking a unique
 column safe at all.
 

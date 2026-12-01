@@ -172,6 +172,12 @@ def test_check_output_never_contains_a_seeded_value(
         ("users", "age", {"strategy": "redact", "value": "X"}, "generates text"),
         ("users", "short_code", "fake_address", "may generate up to"),
         ("users", "email", "fake_email", "unique index ix_users_email"),
+        (
+            "users",
+            "email",
+            {"strategy": "template", "template": "u_{age}", "unique": True},
+            "not unique by construction",
+        ),
         ("users", "id", "fake_name", 'primary key column must use "keep"'),
         ("orders", "user_id", "hash", 'foreign key column must use "keep"'),
     ],
