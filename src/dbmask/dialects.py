@@ -212,3 +212,30 @@ def _update_executemany(
         for row in rows
     ]
     return connection.execute(statement, parameters).rowcount
+
+
+def sync_sequences(connection: Connection, table: sa.Table) -> None:
+    """Move each PostgreSQL sequence owned by `table` past the highest value now in it.
+
+    Pumped rows carry their own keys, which a `serial` or identity column's sequence does
+    not see, so the first row the staging app inserts afterwards would reuse key 1 and fail.
+    MySQL's AUTO_INCREMENT already advances past explicit values, so it needs nothing.
+    """
+    if connection.dialect.name != POSTGRESQL:
+        return
+    qualified = connection.dialect.identifier_preparer.format_table(table)
+    for column in table.columns:
+        if not isinstance(column.type, sa.Integer):
+            continue
+        sequence = connection.execute(
+            sa.text("SELECT pg_get_serial_sequence(:table, :column)"),
+            {"table": qualified, "column": column.name},
+        ).scalar()
+        if sequence is None:
+            continue
+        highest = connection.execute(sa.select(sa.func.max(column))).scalar()
+        if highest is not None:
+            connection.execute(
+                sa.text("SELECT setval(:sequence, :value)"),
+                {"sequence": sequence, "value": highest},
+            )
