@@ -1,8 +1,7 @@
 # Architecture - dbmask
 
-Status: `init`, `check`, `mask` and `verify` (`verify.py`, standalone and after every `mask`)
-are implemented as described here. `pump` (`runner_pump.py`) is designed below but not built yet;
-its CLI command exits with a "not implemented yet" error.
+Status: `init`, `check`, `mask`, `pump` and `verify` (`verify.py`, standalone and after every
+`mask` and `pump`) are implemented as described here.
 
 ## Tech stack with rationale
 
@@ -259,10 +258,12 @@ impossible.
 2. Source session is set read-only (`SET default_transaction_read_only = on` / MySQL
    `SET SESSION TRANSACTION READ ONLY`): pump can never write to the source, by construction.
 3. Topologically sort tables by FK dependencies (cycles were rejected at check).
-4. Per table: stream source rows in PK order in `batch_size` chunks, mask in memory, write:
-   PostgreSQL binary COPY via psycopg 3 `cursor.copy()`, one transaction per table; MySQL
-   multi-row INSERT per chunk, commit per chunk. FK order guarantees parents exist before
-   children; masked non-key values cannot break FKs because key columns are `keep`.
+4. Per table: stream source rows in PK order from a server-side cursor in `batch_size` chunks,
+   mask in memory, and write each chunk as one multi-row INSERT (SQLAlchemy's batched
+   executemany) committed on its own. FK order guarantees parents exist before children;
+   masked non-key values cannot break FKs because key columns are `keep`. On PostgreSQL every
+   sequence a column owns (`serial`, identity) is then moved past the highest pumped key, so
+   the staging app's next insert does not collide with key 1.
 5. Finish: audit row in the **target**, verification (including per-table row-count equality
    source vs target), report.
 6. Crash recovery for pump is re-run from scratch: source is untouched, so the operator truncates
@@ -346,7 +347,7 @@ dbmask/
 │   ├── drift.py                # plan vs schema diff + compatibility findings
 │   ├── strategies.py           # nine strategies; HMAC->seed; unique suffix; value cache
 │   ├── runner_mask.py          # in-place engine: batches, progress, resume
-│   ├── runner_pump.py          # pump engine: topo sort, COPY/INSERT streams
+│   ├── runner_pump.py          # pump engine: topo sort, streamed INSERTs
 │   ├── dialects.py             # COPY, advisory locks, read-only session, row-value SQL
 │   ├── audit.py                # dbmask_audit / dbmask_progress DDL and access
 │   ├── verify.py               # FK, join-pair, unique, row-count checks

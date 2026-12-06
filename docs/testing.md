@@ -28,7 +28,7 @@ cycle detection, error-to-exit-code mapping, URL password scrubbing.
 
 Integration: introspection fidelity per dialect (types, lengths, nullability, composite PKs,
 unique indexes, FKs), init-then-check round trip, mask runner (batches, transactions, resume,
-guards, lock), pump runner (read-only source, preflight, ordering, COPY/INSERT), audit and
+guards, lock), pump runner (read-only source, preflight, ordering, streamed INSERT, sequences), audit and
 progress rows, verification checks, report contents.
 
 End-to-end: the operator flows (init, check, mask, resume after an interrupted run, a second
@@ -55,7 +55,10 @@ services:
 Database names end in `_staging` so the fixture safety pattern matches. `conftest.py` reads
 `DBMASK_TEST_PG_URL` / `DBMASK_TEST_MYSQL_URL` (defaults matching the compose ports), creates a
 fresh schema per test via a fixture, and skips `integration`-marked tests with a clear message
-when a database is unreachable.
+when a database is unreachable. The pump tests also need a second, empty database on the same
+server, `dbmask_pump_staging`, which the fixture creates on first use (as `dbmask` on
+PostgreSQL, as `root` on MySQL, where only root may create databases); override it with
+`DBMASK_TEST_PG_TARGET_URL` / `DBMASK_TEST_MYSQL_TARGET_URL`.
 
 ## Exact commands
 

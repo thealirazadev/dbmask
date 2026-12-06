@@ -4,8 +4,7 @@ The engineering choices behind dbmask, the reasons for them, and the bugs and ed
 shaped the current code. `docs/architecture.md` describes the components and flows; this page
 explains why they look the way they do.
 
-`init`, `check`, in-place `mask` and `verify` are implemented. The `pump` command is defined on
-the CLI but currently exits with a "not implemented" error.
+`init`, `check`, in-place `mask`, `pump` and `verify` are implemented.
 
 ## 1. Masked output is a pure function of the secret and the value
 
@@ -214,3 +213,24 @@ columns always get a masking strategy, and the operator downgrades false positiv
 during review. `init --force` originally truncated and rewrote the reviewed config in place, so a
 full disk or a kill midway left a file that still parsed with the tail columns silently gone; the
 write now goes to a temporary file in the same directory that is renamed over the target.
+
+## 13. `pump` streams INSERTs into a target it refuses to repair
+
+`pump` reads a read-only source and writes an empty target, so its safety rules point the other
+way from `mask`'s. Only the target has to pass the safety pattern, and a source and target that
+name the same host, port and database are refused before connecting, whatever the credentials.
+The source session is made read-only before the first row is read. A target with any row in a
+configured table, or with an earlier dbmask run, is refused before anything is created in it: a
+half-pumped target cannot be finished without double-counting or key collisions, and truncating
+it is the operator's call, not dbmask's.
+
+Tables load in foreign key order with alphabetical ties, so two runs write in the same order.
+Rows stream from a server-side cursor (`yield_per`) and go out as SQLAlchemy's batched
+multi-row INSERT, one commit per chunk, on both databases. The design first named PostgreSQL
+binary COPY with one transaction per table; plain batched INSERT keeps one code path, and a
+table-wide transaction buys nothing when recovery is a re-run into a fresh target anyway.
+Masking goes through the same `StrategyEngine` as `mask`, and an integration test pumps a copy,
+masks the source in place and compares the two row for row. Pumped rows carry their own keys,
+which a PostgreSQL sequence does not see, so each owned sequence is moved past the highest key
+after its table loads; without that the staging app's first insert fails on key 1. MySQL's
+AUTO_INCREMENT advances past explicit values on its own.

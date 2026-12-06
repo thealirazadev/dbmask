@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- `pump` copies a read-only source into an empty target in foreign key order, masking on the
+  way, then verifies row counts against the source. PostgreSQL sequences are moved past the
+  pumped keys.
 - `mask --allow-remasked` for test environments, which the refusal message already suggested.
 - An in-place mask runner processes data in batch transactions.
 - An advisory lock and batched update support were added for the database dialects.

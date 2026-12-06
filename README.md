@@ -40,8 +40,10 @@ verification.
   orphan scans, unique-index duplicate scans, row counts against an optional `--source-url`).
   `mask` runs the same checks after its last batch and fails the run if any of them fail.
 
-Not implemented yet: `pump` (read-only source into an empty target, in foreign-key order). The
-command exists on the CLI and currently exits with a "not implemented" error.
+- `dbmask pump`: copy a read-only source (a production replica) into an empty target with the
+  same schema, masking in memory on the way, parents before children. Masked values are the
+  same as in-place `mask` would produce, and the run ends with verification including per-table
+  row counts against the source.
 
 An honest limit, stated up front: deterministic masking is pseudonymization, not anonymization.
 Anyone holding the project secret can confirm guessed real values by dictionary attack, and value
@@ -91,4 +93,5 @@ Review every entry in `dbmask.toml` before the first real `mask`. If a run is in
 ## Status
 
 In development. `init`, `check` and `mask` work against PostgreSQL and MySQL and are covered by
-unit and integration tests; `verify` checks a masked copy; `pump` is not implemented yet.
+unit and integration tests; `verify` checks a masked copy; `pump` copies a read-only source
+into an empty target.

@@ -174,23 +174,26 @@ source schema and be empty) in FK topological order.
 
 ```
 $ dbmask pump --source-url "$DBMASK_SOURCE_URL" --target-url "$DBMASK_TARGET_URL" --report out/report.json
-run.started run_id=77c1e0 mode=pump source=app_prod_replica target=app_staging tables=6
-pump.table_done table=users rows=182304 elapsed_s=12.4
-pump.table_done table=addresses rows=88110 elapsed_s=5.0
+pump.started run_id=77c1e0a4-...
+pump.batch_done table=users rows_in_batch=5000 rows_total=5000
 ...
+pump.table_done table=users rows=182304
+pump.completed run_id=77c1e0a4-... rows=214887
+pumped 214887 rows across 6 tables
 verify.check_passed check=rowcount table=users source=182304 target=182304
-run.completed run_id=77c1e0 rows_masked=214887 elapsed_s=63.8
-pumped 214887 rows across 6 tables in 63.8s; report: out/report.json
+verification passed: 14 checks
 ```
 
 | Flag | Meaning |
 |---|---|
-| `--dry-run` | Preflight + plan (table order, row counts); no writes. |
-| `--report PATH` | Write the JSON audit report (audit row lives in the target). |
+| `--dry-run` | Preflight and the table load order; reads the target only to confirm it is empty. |
+| `--report PATH` | Write the JSON audit report (`mode` is `pump`; the audit row lives in the target). |
 
-Preflight failures: schema mismatch between source and target (`E_DRIFT`, exit 3); non-empty
-target, target name outside the safety pattern (`E_SAFETY`, exit 4). Recovery from an
-interrupted pump: truncate the target and re-run; the source is untouched by construction.
+Preflight failures: findings on the source schema, or a target whose tables or columns differ
+from the source's (`E_DRIFT`, exit 3); a target name outside the safety pattern, source and
+target naming the same database, a target with rows or an earlier dbmask run (`E_SAFETY`, exit
+4). A write failure names the table (`E_MASK`, exit 1). Recovery from an interrupted pump:
+empty the target and re-run; the source is untouched by construction.
 
 ---
 
