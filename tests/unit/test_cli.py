@@ -10,7 +10,6 @@ from dbmask.cli import MIN_SECRET_LENGTH, SECRET_ENV, load_secret, main
 from dbmask.errors import (
     EXIT_CONFIG,
     EXIT_OK,
-    EXIT_RUNTIME,
     EXIT_SAFETY,
     DbmaskError,
     ErrorCode,
@@ -110,14 +109,25 @@ def test_verify_without_a_url_is_a_config_error(
     assert "DBMASK_URL" in capsys.readouterr().err
 
 
-def test_pump_reports_not_implemented_without_roadmap_wording(
+def test_pump_refuses_a_target_outside_the_pattern_before_connecting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv(SECRET_ENV, SECRET)
-    monkeypatch.setenv("DBMASK_SOURCE_URL", "postgresql+psycopg://u:p@localhost:5432/app")
-    monkeypatch.setenv("DBMASK_TARGET_URL", "postgresql+psycopg://u:p@localhost:5432/app_staging")
-    assert main(["--config", str(write_config(tmp_path)), "pump"]) == EXIT_RUNTIME
-    assert capsys.readouterr().err == "error[E_INTERNAL]: pump is not implemented yet\n"
+    monkeypatch.setenv("DBMASK_SOURCE_URL", "postgresql+psycopg://u:p@localhost:1/app_staging")
+    monkeypatch.setenv("DBMASK_TARGET_URL", "postgresql+psycopg://u:p@localhost:1/app_prod")
+    assert main(["--config", str(write_config(tmp_path)), "pump"]) == EXIT_SAFETY
+    assert capsys.readouterr().err.startswith('error[E_SAFETY]: database "app_prod"')
+
+
+def test_pump_refuses_the_same_database_as_source_and_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(SECRET_ENV, SECRET)
+    # Different passwords, same database: still the same place, so still refused.
+    monkeypatch.setenv("DBMASK_SOURCE_URL", "postgresql+psycopg://a:x@localhost:1/app_staging")
+    monkeypatch.setenv("DBMASK_TARGET_URL", "postgresql+psycopg://b:y@localhost:1/app_staging")
+    assert main(["--config", str(write_config(tmp_path)), "pump"]) == EXIT_SAFETY
+    assert "same database" in capsys.readouterr().err
 
 
 def test_mask_help_documents_allow_remasked_as_dangerous(

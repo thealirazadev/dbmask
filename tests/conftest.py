@@ -42,6 +42,16 @@ DEFAULT_URL: Final = {
     "postgresql": "postgresql+psycopg://dbmask:dbmask@localhost:54329/dbmask_staging",
     "mysql": "mysql+pymysql://dbmask:dbmask@localhost:33069/dbmask_staging",
 }
+# The pump target: a second database on the same server. Creating it needs a user that may
+# create databases, which on the MySQL container is root.
+TARGET_URL_ENV: Final = {
+    "postgresql": "DBMASK_TEST_PG_TARGET_URL",
+    "mysql": "DBMASK_TEST_MYSQL_TARGET_URL",
+}
+DEFAULT_TARGET_URL: Final = {
+    "postgresql": "postgresql+psycopg://dbmask:dbmask@localhost:54329/dbmask_pump_staging",
+    "mysql": "mysql+pymysql://root:root@localhost:33069/dbmask_pump_staging",
+}
 
 # Real-looking values seeded into the fixture. They must never appear in any dbmask
 # output; the fixed suffix makes a grep over captured output unambiguous.
@@ -227,6 +237,48 @@ def engine(dialect: str) -> Iterator[Engine]:
         yield created
     finally:
         created.dispose()
+
+
+@pytest.fixture(scope="session")
+def target_engine(dialect: str, engine: Engine) -> Iterator[Engine]:
+    """An engine on the pump target database, created on first use."""
+    url = sa.engine.make_url(os.environ.get(TARGET_URL_ENV[dialect], DEFAULT_TARGET_URL[dialect]))
+    admin = sa.create_engine(url.set(database=engine.url.database), isolation_level="AUTOCOMMIT")
+    try:
+        with admin.connect() as connection:
+            if dialect == "mysql":
+                connection.execute(sa.text(f"CREATE DATABASE IF NOT EXISTS {url.database}"))
+            elif not connection.execute(
+                sa.text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": url.database}
+            ).first():
+                connection.execute(sa.text(f'CREATE DATABASE "{url.database}"'))
+    except SQLAlchemyError as exc:
+        pytest.skip(f"cannot create the {dialect} pump target ({type(exc).__name__})")
+    finally:
+        admin.dispose()
+    created = sa.create_engine(url, pool_pre_ping=True, future=True)
+    try:
+        yield created
+    finally:
+        created.dispose()
+
+
+@pytest.fixture
+def pump_target(target_engine: Engine) -> Iterator[Engine]:
+    """The fixture schema created empty in the target, dropped again after the test."""
+    from dbmask.audit import metadata as audit_metadata
+
+    def drop() -> None:
+        with target_engine.begin() as connection:
+            audit_metadata.drop_all(connection, checkfirst=True)
+            metadata.drop_all(connection, checkfirst=True)
+
+    drop()
+    metadata.create_all(target_engine)
+    try:
+        yield target_engine
+    finally:
+        drop()
 
 
 @pytest.fixture

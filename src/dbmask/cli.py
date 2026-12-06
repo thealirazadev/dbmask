@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Final
 
 import click
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
 
 from . import __version__
 from .audit import completed_run, utcnow
@@ -25,8 +27,9 @@ from .introspect import SchemaModel, connect, database_name, introspect
 from .logging import log_event
 from .report import ReportData, write_report
 from .runner_mask import mask_plan
+from .runner_pump import load_order, pump_plan, require_empty_target, target_drift
 from .strategies import StrategyEngine
-from .verify import verify_database
+from .verify import VerifyOutcome, verify_database
 
 SECRET_ENV: Final = "DBMASK_SECRET"
 MIN_SECRET_LENGTH: Final = 32
@@ -97,10 +100,6 @@ def require_url(url: str | None, env_var: str, flag: str) -> str:
 
 def _plan(ctx: click.Context) -> MaskPlan:
     return load_plan(ctx.obj)
-
-
-def _not_implemented(command: str) -> None:
-    raise DbmaskError(ErrorCode.E_INTERNAL, f"{command} is not implemented yet")
 
 
 def read_schema(url: str) -> SchemaModel:
@@ -295,33 +294,45 @@ def mask(
             if outcome.passed:
                 click.echo(f"verification passed: {outcome.summary()}")
 
-            # Write report if requested
-            if report:
-                # The audit row is the record of this run; the report mirrors it.
-                run = completed_run(connection)
-                report_data = ReportData(
-                    run_id=result.run_id,
-                    mode="mask",
-                    status=run.status if run else "completed",
-                    tool_version=__version__,
-                    config_hash=plan.config_hash,
-                    secret_fingerprint=run.secret_fingerprint if run else "",
-                    locale=plan.locale,
-                    rows_masked=result.rows_masked,
-                    started_at=run.started_at.isoformat() if run else "",
-                    finished_at=utcnow().isoformat(),
-                    verification_failed=not outcome.passed,
-                )
-                write_report(report, report_data)
-
-            if not outcome.passed:
-                raise DbmaskError(
-                    ErrorCode.E_MASK,
-                    f"post-run verification: {outcome.summary()}; this copy must not be used "
-                    "until re-created",
-                )
+            _finish(report, connection, plan, "mask", result.run_id, result.rows_masked, outcome)
     finally:
         engine.dispose()
+
+
+def _finish(
+    report: Path | None,
+    connection: Connection,
+    plan: MaskPlan,
+    mode: str,
+    run_id: str,
+    rows: int,
+    outcome: VerifyOutcome,
+) -> None:
+    """Write the report if asked, then fail the command if post-run verification failed."""
+    if report:
+        # The audit row is the record of this run; the report mirrors it.
+        run = completed_run(connection)
+        report_data = ReportData(
+            run_id=run_id,
+            mode=mode,
+            status=run.status if run else "completed",
+            tool_version=__version__,
+            config_hash=plan.config_hash,
+            secret_fingerprint=run.secret_fingerprint if run else "",
+            locale=plan.locale,
+            rows_masked=rows,
+            started_at=run.started_at.isoformat() if run else "",
+            finished_at=utcnow().isoformat(),
+            verification_failed=not outcome.passed,
+        )
+        write_report(report, report_data)
+
+    if not outcome.passed:
+        raise DbmaskError(
+            ErrorCode.E_MASK,
+            f"post-run verification: {outcome.summary()}; this copy must not be used "
+            "until re-created",
+        )
 
 
 @cli.command()
@@ -347,11 +358,66 @@ def pump(
     report: Path | None,
 ) -> None:
     """INSERT masked rows read from --source-url into the empty database at --target-url."""
-    _plan(ctx)
-    load_secret()
-    require_url(source_url, "DBMASK_SOURCE_URL", "--source-url")
-    require_url(target_url, "DBMASK_TARGET_URL", "--target-url")
-    _not_implemented("pump")
+    plan = _plan(ctx)
+    secret = load_secret()
+    resolved_source = require_url(source_url, "DBMASK_SOURCE_URL", "--source-url")
+    resolved_target = require_url(target_url, "DBMASK_TARGET_URL", "--target-url")
+    # Only the target is written, so only the target has to pass the safety pattern, and
+    # it is checked before either database is logged in to.
+    check_database_name(plan, database_name(resolved_target))
+    database_name(resolved_source)  # a malformed source URL is a config error, not a crash
+    if _same_database(resolved_source, resolved_target):
+        raise DbmaskError(ErrorCode.E_SAFETY, "--source-url and --target-url are the same database")
+
+    schema = read_schema(resolved_source)
+    findings = find_findings(plan, schema, mode="pump")
+    if findings:
+        for line in format_findings(findings):
+            click.echo(line)
+        raise DbmaskError(ErrorCode.E_DRIFT, "fix the findings and re-run")
+
+    source_engine = connect(resolved_source)
+    target_engine = connect(resolved_target)
+    try:
+        problems = target_drift(schema, introspect(target_engine))
+        if problems:
+            for line in problems:
+                click.echo(f"finding[drift]  {line}")
+            raise DbmaskError(
+                ErrorCode.E_DRIFT, "the target schema must match the source; recreate it"
+            )
+        order = load_order(schema)
+        with source_engine.connect() as source, target_engine.connect() as target:
+            if dry_run:
+                require_empty_target(target, schema)
+                click.echo("dry run: would pump these tables in order:")
+                for name in order:
+                    click.echo(f"  {name}")
+                click.echo("nothing was written")
+                return
+            strategy_engine = StrategyEngine(secret, plan.locale, plan.settings.cache_size)
+            result = pump_plan(source, target, strategy_engine, plan, schema, secret)
+            # The read-only setting is session scoped: never hand it back to the pool.
+            source.invalidate()
+            click.echo(f"pumped {result.rows_written} rows across {result.tables_done} tables")
+
+            outcome = verify_database(target_engine, plan, schema, source_engine)
+            if outcome.passed:
+                click.echo(f"verification passed: {outcome.summary()}")
+            _finish(report, target, plan, "pump", result.run_id, result.rows_written, outcome)
+    finally:
+        source_engine.dispose()
+        target_engine.dispose()
+
+
+def _same_database(first: str, second: str) -> bool:
+    a, b = sa.engine.make_url(first), sa.engine.make_url(second)
+    return (a.get_backend_name(), a.host, a.port, a.database) == (
+        b.get_backend_name(),
+        b.host,
+        b.port,
+        b.database,
+    )
 
 
 @cli.command()
