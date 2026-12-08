@@ -43,6 +43,7 @@ from .dialects import (
     advisory_lock,
     constraint_name,
     only_rows,
+    refresh_materialized_views,
     require_supported,
     set_read_only,
     sync_sequences,
@@ -216,6 +217,9 @@ def pump_plan(
                 rows = _pump_table(source, target, engine, plan, schema, name)
                 written += rows
                 log_event("pump.table_done", table=name, rows=rows)
+            # A target materialized view that holds rows was built before the load; rebuild it
+            # from the masked rows now in the target (it is committed with the audit row).
+            refresh_materialized_views(target)
         except Exception as exc:
             target.rollback()
             # Chunks commit as they go, so the audit row records what the target now holds.

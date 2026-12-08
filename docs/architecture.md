@@ -57,6 +57,10 @@ dbmask.toml ──► config.py ──► MaskPlan (validated, immutable)
   A table that inherits from another (`INHERITS`) is a table of its own, with its own key, so
   every statement on an inheritance parent (batch reads, the UPDATE, pump reads, verify scans)
   names it `ONLY` and reaches the parent's own rows alone.
+  PostgreSQL materialized views are listed beside the tables (not configured: they have no
+  columns of their own to mask), dependencies first. Each stores a copy of its query's rows, so
+  a run refreshes the populated ones after the last table, and `check`/`verify` refuse one this
+  user cannot refresh. Views in other schemas are not seen, like tables there.
 - **drift.py** diffs `MaskPlan` against `SchemaModel` both ways and validates strategy
   compatibility; returns a findings list consumed by `check` and by every run's preflight.
 - **strategies.py** implements the nine strategies as pure functions of

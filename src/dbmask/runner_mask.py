@@ -45,6 +45,7 @@ from .dialects import (
     advisory_lock,
     batch_select,
     constraint_name,
+    refresh_materialized_views,
     require_supported,
     update_batch,
 )
@@ -300,6 +301,12 @@ def mask_plan(
                 total_rows += rows
                 tables_done += 1
                 log_event("mask.table_done", table=table_name, rows=rows)
+
+            # Materialized views keep their own copy of the rows they were built from, so
+            # each one holding rows is rebuilt from the masked tables in the same transaction
+            # that marks the run complete. A failed refresh fails the run, and --resume, which
+            # finds every table already done, retries just the refreshes.
+            refresh_materialized_views(connection)
 
             # Mark the run complete
             finish_run(connection, run_id, STATUS_COMPLETED, total_rows)

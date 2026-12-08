@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 
 import pytest
 
+from dbmask.dialects import MaterializedView
 from dbmask.drift import (
     MODE_ALL,
     MODE_MASK,
@@ -18,6 +20,7 @@ from dbmask.drift import (
     find_findings,
     format_findings,
     pii_count,
+    unrefreshable_view_findings,
 )
 from dbmask.errors import EXIT_SAFETY, DbmaskError, ErrorCode
 from dbmask.introspect import ForeignKeyInfo, TableInfo, UniqueIndexInfo
@@ -497,3 +500,20 @@ def test_a_kept_generated_column_is_fine() -> None:
     table.columns["full_name"] = make_column("users", "full_name", nullable=False, generated=True)
     config = {"users": {**CLEAN_CONFIG["users"], "full_name": "keep"}}
     assert find_findings(make_plan(config), make_schema(table)) == []
+
+
+def test_populated_materialized_view_this_user_cannot_refresh_blocks_mask() -> None:
+    views = (
+        MaterializedView("contacts_mv", populated=True, refreshable=False),
+        MaterializedView("empty_mv", populated=False, refreshable=False),
+        MaterializedView("owned_mv", populated=True, refreshable=True),
+    )
+    schema = dataclasses.replace(make_schema(users_table()), materialized_views=views)
+    plan = make_plan(CLEAN_CONFIG)
+    for mode in (MODE_MASK, MODE_ALL):
+        finding = only(find_findings(plan, schema, mode))
+        assert (finding.severity, finding.subject) == (SEVERITY_COMPAT, "contacts_mv")
+        assert "cannot refresh" in finding.message
+    # pump does not copy materialized views; the target's own are checked by the CLI.
+    assert find_findings(plan, schema, MODE_PUMP) == []
+    assert [f.subject for f in unrefreshable_view_findings(schema)] == ["contacts_mv"]

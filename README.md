@@ -37,8 +37,11 @@ verification.
   a `--dry-run` that checks the plan without touching data.
 
 - `dbmask verify`: read-only consistency checks of a masked copy (foreign-key and join-pair
-  orphan scans, unique-index duplicate scans, row counts against an optional `--source-url`).
+  orphan scans, unique-index duplicate scans, row counts against an optional `--source-url`,
+  and PostgreSQL materialized views this user could not refresh).
   `mask` runs the same checks after its last batch and fails the run if any of them fail.
+- PostgreSQL materialized views keep their own copy of rows, so `mask` and `pump` refresh every
+  one that holds rows once the tables are written; `check` refuses one this user cannot refresh.
 
 - `dbmask pump`: copy a read-only source (a production replica) into an empty target with the
   same schema, masking in memory on the way, parents before children. Masked values are the

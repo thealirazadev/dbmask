@@ -116,7 +116,8 @@ existence both ways; PII-pattern severity split; `null` vs NOT NULL; strategy/ty
 budget (strategy max + unique suffix vs column length); `unique = true` required when a unique
 index covers a masked column; PK/FK columns and generated (computed) columns must be `keep`;
 masked tables must have a PK; FK
-cycle detection; `safety.database_name_pattern` present and matching for mask.
+cycle detection; a PostgreSQL materialized view that holds rows must be one this user can refresh
+(its owner); `safety.database_name_pattern` present and matching for mask.
 
 ---
 
@@ -135,6 +136,13 @@ mask.completed run_id=3f2a9c... rows=214887
 report.written path=out/report.json
 masked 214887 rows across 6 tables                              # stdout summary
 ```
+
+After the last batch, and in the same transaction that marks the run `completed`, `mask`
+refreshes every PostgreSQL materialized view that holds rows, dependencies first
+(`run.matview_refreshed view=...`), because each one stores its own copy of the rows it was
+built from. One created or emptied `WITH NO DATA` is left as it is. A refresh failure is
+`error[E_MASK]: refreshing materialized view NAME failed (CLASS)`, the run is recorded `failed`,
+and `--resume` retries the refreshes. `--dry-run` lists the views it would refresh.
 
 After the last batch commits, `mask` runs the `dbmask verify` checks below (without the row
 count, which needs a source), logs them, and prints `verification passed: N checks`. If any check
@@ -191,8 +199,12 @@ verification passed: 14 checks
 | `--dry-run` | Preflight and the table load order; reads the target only to confirm it is empty. |
 | `--report PATH` | Write the JSON audit report (`mode` is `pump`; the audit row lives in the target). |
 
-Preflight failures: findings on the source schema, or a target whose tables or columns differ
-from the source's (`E_DRIFT`, exit 3); a target name outside the safety pattern, source and
+After the last table, the target's PostgreSQL materialized views that hold rows are refreshed
+from the masked rows, as for `mask`; one created `WITH NO DATA` is left empty.
+
+Preflight failures: findings on the source schema, a target whose tables or columns differ
+from the source's, or a target materialized view holding rows that this user cannot refresh
+(`E_DRIFT`, exit 3); a target name outside the safety pattern, source and
 target naming the same database, a target with rows or an earlier dbmask run (`E_SAFETY`, exit
 4). A write failure names the table (`E_MASK`, exit 1). Recovery from an interrupted pump:
 empty the target and re-run; the source is untouched by construction.
@@ -229,7 +241,9 @@ Checks: every declared FK (orphan scan), every `[[verify.joins]]` pair (orphan s
 values that no left row carries), every unique index covering a masked column (duplicate-group
 scan; expression indexes are skipped), per-table row counts when `--source-url` is given
 (`verify.check_*` lines with `check=rowcount table=... source=... target=...`; a table missing
-from the source logs `source=missing` and fails). Output contains counts only, never offending
+from the source logs `source=missing` and fails), and every PostgreSQL materialized view that
+holds rows (`check=matview view=... refreshable=yes|no`; one this user cannot refresh fails,
+since nothing can have rebuilt it from the masked tables). Output contains counts only, never offending
 values or PKs.
 
 ---

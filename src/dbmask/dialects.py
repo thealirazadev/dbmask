@@ -13,9 +13,11 @@ VALUES-in-UPDATE form and takes an executemany of UPDATE-by-primary-key instead.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any, Final
 
 import sqlalchemy as sa
@@ -171,6 +173,131 @@ ONLY_HINT: Final = "ONLY"
 def only_rows[T: tuple[Any, ...]](statement: Select[T], table: FromClause, only: bool) -> Select[T]:
     """`statement` reading `table`'s own rows alone when `only` (an inheritance parent)."""
     return statement.with_hint(table, ONLY_HINT, POSTGRESQL) if only else statement
+
+
+@dataclass(frozen=True, slots=True)
+class MaterializedView:
+    """A PostgreSQL materialized view: a stored copy of its query's rows."""
+
+    name: str
+    # False for one created or refreshed WITH NO DATA: it holds no rows, real or masked.
+    populated: bool
+    # Only the owner (and, from PostgreSQL 17, a MAINTAIN grantee) may refresh it.
+    refreshable: bool
+    # Materialized views in this schema that it reads, directly or through plain views.
+    depends_on: tuple[str, ...] = ()
+
+
+# Each rewrite rule (a view's query) and the relations it reads, followed through plain views
+# so a materialized view reading another one through a view still waits for it.
+_VIEW_READS: Final = """
+WITH RECURSIVE reads (view_oid, rel_oid) AS (
+    SELECT r.ev_class, d.refobjid
+    FROM pg_catalog.pg_rewrite r
+    JOIN pg_catalog.pg_depend d
+      ON d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.objid = r.oid
+     AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid <> r.ev_class
+), matview_reads (matview_oid, rel_oid) AS (
+    SELECT c.oid, reads.rel_oid
+    FROM pg_catalog.pg_class c JOIN reads ON reads.view_oid = c.oid
+    WHERE c.relkind = 'm'
+  UNION
+    SELECT matview_reads.matview_oid, reads.rel_oid
+    FROM matview_reads
+    JOIN pg_catalog.pg_class v ON v.oid = matview_reads.rel_oid AND v.relkind = 'v'
+    JOIN reads ON reads.view_oid = v.oid
+)
+SELECT DISTINCT m.relname, d.relname
+FROM matview_reads
+JOIN pg_catalog.pg_class m ON m.oid = matview_reads.matview_oid
+JOIN pg_catalog.pg_class d ON d.oid = matview_reads.rel_oid AND d.relkind = 'm'
+WHERE m.relnamespace = d.relnamespace
+  AND m.relnamespace = (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = current_schema())
+"""
+
+# PostgreSQL 17 lets a MAINTAIN grantee refresh too; older servers do not know the privilege.
+_MAINTAIN_SINCE: Final = 170000
+
+
+def materialized_views(connection: Connection) -> tuple[MaterializedView, ...]:
+    """The current schema's materialized views, each after the views it reads.
+
+    MySQL has none. A materialized view stores its query's rows: after the tables under it
+    are masked it still holds the real ones until it is refreshed.
+    """
+    if connection.dialect.name != POSTGRESQL:
+        return ()
+    version = int(connection.execute(sa.text("SHOW server_version_num")).scalar_one())
+    refreshable = "pg_catalog.pg_has_role(c.relowner, 'USAGE')"
+    if version >= _MAINTAIN_SINCE:
+        refreshable += " OR pg_catalog.has_table_privilege(c.oid, 'MAINTAIN')"
+    rows = connection.execute(
+        sa.text(
+            f"SELECT c.relname, c.relispopulated, {refreshable} "
+            "FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.relkind = 'm' AND n.nspname = current_schema()"
+        )
+    ).all()
+    reads: dict[str, set[str]] = {str(row[0]): set() for row in rows}
+    for view, dependency in connection.execute(sa.text(_VIEW_READS)).all():
+        if view in reads and dependency in reads:
+            reads[str(view)].add(str(dependency))
+    views = {
+        str(name): MaterializedView(
+            str(name), bool(populated), bool(allowed), tuple(sorted(reads[str(name)]))
+        )
+        for name, populated, allowed in rows
+    }
+    return tuple(views[name] for name in _dependencies_first(reads))
+
+
+def _dependencies_first(reads: dict[str, set[str]]) -> list[str]:
+    """Names with each after every name it reads; ties alphabetical, so runs repeat."""
+    waiting = {name: len(dependencies) for name, dependencies in reads.items()}
+    readers: dict[str, list[str]] = {name: [] for name in reads}
+    for name, dependencies in reads.items():
+        for dependency in dependencies:
+            readers[dependency].append(name)
+    ready = [name for name, count in waiting.items() if count == 0]
+    heapq.heapify(ready)
+    order: list[str] = []
+    while ready:
+        name = heapq.heappop(ready)
+        order.append(name)
+        for reader in readers[name]:
+            waiting[reader] -= 1
+            if waiting[reader] == 0:
+                heapq.heappush(ready, reader)
+    # PostgreSQL refuses circular view definitions, so nothing is left over; if anything
+    # were, it still gets refreshed rather than silently keeping its rows.
+    return order + sorted(set(reads) - set(order))
+
+
+def refresh_materialized_views(connection: Connection) -> list[str]:
+    """Refresh every populated materialized view, dependencies first. Returns their names.
+
+    One that holds no rows (WITH NO DATA) is left so: it holds nothing real, and populating
+    it is not a masking decision. Runs in the caller's transaction; the caller commits.
+    """
+    refreshed: list[str] = []
+    preparer = connection.dialect.identifier_preparer
+    for view in materialized_views(connection):
+        if not view.populated:
+            continue
+        try:
+            connection.execute(
+                sa.text(f"REFRESH MATERIALIZED VIEW {preparer.format_table(sa.table(view.name))}")
+            )
+        except SQLAlchemyError as exc:
+            constraint = constraint_name(exc)
+            detail = type(exc).__name__ + (f", constraint {constraint}" if constraint else "")
+            raise DbmaskError(
+                ErrorCode.E_MASK, f"refreshing materialized view {view.name} failed ({detail})"
+            ) from None
+        refreshed.append(view.name)
+        log_event("run.matview_refreshed", view=view.name)
+    return refreshed
 
 
 def set_read_only(connection: Connection) -> None:

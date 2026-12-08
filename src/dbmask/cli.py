@@ -20,7 +20,13 @@ from sqlalchemy.engine import Connection
 from . import __version__
 from .audit import completed_run, utcnow
 from .config import DEFAULT_CONFIG_NAME, STRATEGY_NAMES, ColumnRule, MaskPlan, load_plan
-from .drift import check_database_name, find_findings, format_findings, pii_count
+from .drift import (
+    check_database_name,
+    find_findings,
+    format_findings,
+    pii_count,
+    unrefreshable_view_findings,
+)
 from .emit import render_config, write_config
 from .errors import EXIT_CONFIG, EXIT_OK, EXIT_RUNTIME, DbmaskError, ErrorCode
 from .introspect import SchemaModel, connect, database_name, introspect
@@ -257,6 +263,7 @@ def mask(
                 skipped.append(table_name)
         if skipped:
             click.echo(f"would skip (nothing to mask): {', '.join(skipped)}")
+        _echo_refreshes(schema)
         click.echo("no rows were read or written")
         return
 
@@ -297,6 +304,12 @@ def mask(
             _finish(report, connection, plan, "mask", result.run_id, result.rows_masked, outcome)
     finally:
         engine.dispose()
+
+
+def _echo_refreshes(schema: SchemaModel) -> None:
+    views = [view.name for view in schema.materialized_views if view.populated]
+    if views:
+        click.echo(f"then refresh these materialized views in order: {', '.join(views)}")
 
 
 def _finish(
@@ -379,13 +392,21 @@ def pump(
     source_engine = connect(resolved_source)
     target_engine = connect(resolved_target)
     try:
-        problems = target_drift(schema, introspect(target_engine))
+        target_schema = introspect(target_engine)
+        problems = target_drift(schema, target_schema)
         if problems:
             for line in problems:
                 click.echo(f"finding[drift]  {line}")
             raise DbmaskError(
                 ErrorCode.E_DRIFT, "the target schema must match the source; recreate it"
             )
+        # The target's own materialized views are refreshed after the load, so one holding
+        # rows that this user cannot refresh is refused before anything is written.
+        unrefreshable = unrefreshable_view_findings(target_schema)
+        if unrefreshable:
+            for line in format_findings(unrefreshable):
+                click.echo(line)
+            raise DbmaskError(ErrorCode.E_DRIFT, "fix the findings and re-run")
         order = load_order(schema)
         with source_engine.connect() as source, target_engine.connect() as target:
             if dry_run:
@@ -393,6 +414,7 @@ def pump(
                 click.echo("dry run: would pump these tables in order:")
                 for name in order:
                     click.echo(f"  {name}")
+                _echo_refreshes(target_schema)
                 click.echo("nothing was written")
                 return
             strategy_engine = StrategyEngine(secret, plan.locale, plan.settings.cache_size)

@@ -148,8 +148,30 @@ def _compatibility(plan: MaskPlan, schema: SchemaModel, mode: str) -> Iterator[F
                     rule, column, table, referring.get((name, column_name), ())
                 )
         yield from _template_findings(columns, table)
+    if mode in (MODE_MASK, MODE_ALL):
+        yield from unrefreshable_view_findings(schema)
     if mode in (MODE_PUMP, MODE_ALL):
         yield from _cycle_findings(schema)
+
+
+def unrefreshable_view_findings(schema: SchemaModel) -> list[Finding]:
+    """Populated materialized views this user cannot refresh.
+
+    A run refreshes every populated materialized view once the tables are written, because
+    each holds its own copy of the rows it was built from. One the run cannot refresh would
+    keep that copy, real values included, so it is refused before anything is written.
+    """
+    return [
+        Finding(
+            SEVERITY_COMPAT,
+            view.name,
+            "materialized view holds rows but this user cannot refresh it (only its owner "
+            "can), so they would keep their real values; run dbmask as its owner, or empty it "
+            "first with REFRESH MATERIALIZED VIEW ... WITH NO DATA",
+        )
+        for view in schema.materialized_views
+        if view.populated and not view.refreshable
+    ]
 
 
 def _column_findings(

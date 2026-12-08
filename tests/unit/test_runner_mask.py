@@ -90,6 +90,9 @@ def fake_db(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> dict[str, Any
     monkeypatch.setattr(runner_mask, "insert_run", lambda c, **kw: events.append("insert_run"))
     monkeypatch.setattr(runner_mask, "_mask_table", mask_table)
     monkeypatch.setattr(runner_mask, "finish_run", finish_run)
+    monkeypatch.setattr(
+        runner_mask, "refresh_materialized_views", lambda c: events.append("refresh")
+    )
     monkeypatch.setattr(runner_mask, "rows_done", rows_done)
     return state
 
@@ -117,6 +120,8 @@ def test_guards_and_bookkeeping_run_inside_the_lock(
     assert events[-1] == "unlock"
     for step in ("ensure_tables", "guard:completed", "insert_run", "finish:completed"):
         assert events.index("lock") < events.index(step) < events.index("unlock")
+    # Materialized views are rebuilt from the masked tables before the run counts as done.
+    assert events.index("refresh") < events.index("finish:completed")
 
 
 def test_an_already_masked_database_is_refused_inside_the_lock(

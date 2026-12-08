@@ -24,6 +24,13 @@
 - Error types map to exit codes.
 
 ### Fixed
+- PostgreSQL materialized views kept the real values after `mask`, and post-run verification
+  still passed: each stores its own copy of the rows it was built from. `mask` (and `pump`, on
+  the target) now refreshes every materialized view that holds rows, dependencies first, before
+  the run is recorded complete; one created `WITH NO DATA` is left empty. `check`, the run
+  preflights and `verify` refuse a populated one this user cannot refresh (not its owner).
+  A copy masked by an earlier version still holds real rows in its materialized views: refresh
+  them as their owner, or restore a fresh copy and mask it again.
 - PostgreSQL tables that inherit from another table (`INHERITS`) are no longer masked twice.
   A statement on the parent also read and rewrote the inheriting tables' rows, and because
   primary keys are not inherited a child row could share a parent row's key, so a parent row

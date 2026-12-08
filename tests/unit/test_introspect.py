@@ -6,6 +6,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.dialects import mysql, postgresql
 
+from dbmask.dialects import _dependencies_first
 from dbmask.errors import DbmaskError, ErrorCode
 from dbmask.introspect import (
     ENUM_FAMILY,
@@ -227,3 +228,8 @@ def test_expression_match_is_whole_word_so_a_substring_is_not_coverage() -> None
 
 def test_dbmask_owned_tables_are_named_so_they_never_read_as_drift() -> None:
     assert set(OWNED_TABLES) == {"dbmask_audit", "dbmask_progress"}
+
+
+def test_materialized_views_refresh_after_the_views_they_read() -> None:
+    reads = {"a_report": {"m_base"}, "m_base": {"z_root"}, "z_root": set(), "b_free": set()}
+    assert _dependencies_first(reads) == ["b_free", "z_root", "m_base", "a_report"]

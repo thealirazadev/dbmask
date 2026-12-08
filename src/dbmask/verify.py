@@ -1,6 +1,6 @@
 """Consistency checks over a masked database: read-only, repeatable, counts only.
 
-Four kinds of check, as designed in docs/architecture.md:
+Five kinds of check, as designed in docs/architecture.md:
 
 - `fk`: every declared foreign key, as an orphan scan (child rows whose non-NULL key has no
   parent row). Keys are `keep` in v1, so an orphan here means the copy was broken before or
@@ -13,6 +13,9 @@ Four kinds of check, as designed in docs/architecture.md:
   dropped or disabled for the load.
 - `rowcount`: per configured table, `count(*)` against a source database, only when one is
   given.
+- `matview`: every PostgreSQL materialized view that holds rows has to be one this user can
+  refresh. A run refreshes them after writing the tables; one it cannot refresh keeps the rows
+  it was built from, which on a masked copy are the real ones.
 
 A PostgreSQL inheritance parent is scanned `ONLY`, over its own rows: its keys and indexes
 do not cover the rows of the tables that inherit from it, which are checked as their own.
@@ -37,7 +40,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.selectable import NamedFromClause
 
 from .config import JoinPair, MaskPlan
-from .dialects import only_rows, set_read_only
+from .dialects import materialized_views, only_rows, set_read_only
 from .errors import DbmaskError, ErrorCode
 from .introspect import ForeignKeyInfo, SchemaModel, UniqueIndexInfo
 from .logging import log_event
@@ -46,6 +49,7 @@ CHECK_FK: Final = "fk"
 CHECK_JOIN: Final = "join"
 CHECK_UNIQUE: Final = "unique"
 CHECK_ROWCOUNT: Final = "rowcount"
+CHECK_MATVIEW: Final = "matview"
 
 # Shown when a table the target has is missing from the source.
 MISSING: Final = "missing"
@@ -180,6 +184,28 @@ def _consistency_checks(
         )
         yield CheckResult(
             CHECK_UNIQUE, (("index", index.name), ("duplicates", duplicates)), duplicates == 0
+        )
+
+    yield from _matview_checks(connection)
+
+
+def _matview_checks(connection: Connection) -> Iterator[CheckResult]:
+    """Populated materialized views, read from this database: a pump verifies its target,
+    whose views are not the source schema's."""
+    try:
+        views = materialized_views(connection)
+    except SQLAlchemyError as exc:
+        raise DbmaskError(
+            ErrorCode.E_INTERNAL,
+            f"verify query for materialized views failed ({type(exc).__name__})",
+        ) from None
+    for view in views:
+        if not view.populated:
+            continue
+        yield CheckResult(
+            CHECK_MATVIEW,
+            (("view", view.name), ("refreshable", "yes" if view.refreshable else "no")),
+            view.refreshable,
         )
 
 

@@ -26,7 +26,7 @@ from sqlalchemy.dialects import mysql
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import ArgumentError
 
-from .dialects import inheritance_parents, partition_names
+from .dialects import MaterializedView, inheritance_parents, materialized_views, partition_names
 from .errors import DbmaskError, ErrorCode
 from .logging import scrub_password, scrub_url
 
@@ -185,6 +185,8 @@ class SchemaModel:
     tables: dict[str, TableInfo]
     # PostgreSQL tables other tables inherit from; statements on them must name them ONLY.
     inheritance_parents: frozenset[str] = frozenset()
+    # PostgreSQL materialized views, dependencies first: not tables, but stored copies of rows.
+    materialized_views: tuple[MaterializedView, ...] = ()
 
     def columns(self) -> list[ColumnInfo]:
         return [column for table in self.tables.values() for column in table.columns.values()]
@@ -253,6 +255,7 @@ def introspect(engine: Engine) -> SchemaModel:
         with engine.connect() as connection:
             partitions = partition_names(connection)
             parents = inheritance_parents(connection)
+            views = materialized_views(connection)
         inspector = sa.inspect(engine)
         names = sorted(
             name
@@ -270,6 +273,7 @@ def introspect(engine: Engine) -> SchemaModel:
         dialect=engine.dialect.name,
         tables=tables,
         inheritance_parents=parents & frozenset(tables),
+        materialized_views=views,
     )
 
 
