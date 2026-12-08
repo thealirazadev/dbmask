@@ -162,20 +162,25 @@ def _update_from_values(
     masked_names: Sequence[str],
     rows: Sequence[Mapping[str, object]],
 ) -> int:
-    names = [*pk_names, *masked_names]
+    # A VALUES column holding nothing but NULL is typed `text`, and PostgreSQL will not
+    # assign text to a date, timestamp, numeric, boolean or any other non-text column. Every
+    # `null` rule produces exactly such a column (it is what init proposes for a date of
+    # birth), so a column that is NULL throughout the batch is set to a literal NULL, which
+    # takes the target column's own type, and is left out of VALUES.
+    nulled = [name for name in masked_names if all(row[name] is None for row in rows)]
+    carried = [name for name in masked_names if name not in nulled]
+    names = [*pk_names, *carried]
     columns = [sa.column(f"c{index}", table.c[name].type) for index, name in enumerate(names)]
     batch = sa.values(*columns, name="dbmask_batch").data(
         [tuple(row[name] for name in names) for row in rows]
     )
+    assignments: dict[str, object] = {
+        name: batch.c[f"c{index}"] for index, name in enumerate(names) if index >= len(pk_names)
+    }
+    assignments.update({name: sa.null() for name in nulled})
     statement = (
         sa.update(table)
-        .values(
-            {
-                name: batch.c[f"c{index}"]
-                for index, name in enumerate(names)
-                if index >= len(pk_names)
-            }
-        )
+        .values(assignments)
         .where(
             sa.and_(*(table.c[name] == batch.c[f"c{index}"] for index, name in enumerate(pk_names)))
         )

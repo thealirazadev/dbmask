@@ -241,8 +241,10 @@ impossible.
       LIMIT batch_size` (row-value comparison covers composite PKs; on resume, `last_pk` comes
       from `dbmask_progress`). `keep` columns no template reads are never fetched.
    b. Compute masked values in memory via the strategy cache.
-   c. Write the batch: PostgreSQL `UPDATE ... FROM (VALUES ...)`; MySQL `executemany` UPDATE by
-      PK. Same transaction: upsert `dbmask_progress`. Commit.
+   c. Write the batch: PostgreSQL `UPDATE ... FROM (VALUES ...)`, with a column that is NULL
+      throughout the batch (every `null` rule) set to a literal NULL instead, because an
+      all-NULL VALUES column is typed `text` and cannot be assigned to a date or number;
+      MySQL `executemany` UPDATE by PK. Same transaction: upsert `dbmask_progress`. Commit.
 6. Finish: set audit row `completed` with `rows_masked` and `finished_at`; write the report if
    requested. On any failure the open batch is rolled back first, then the audit row is set
    `failed`. Post-run verification (below) then runs; a failure exits 1 with `E_MASK` even though

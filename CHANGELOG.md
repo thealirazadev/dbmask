@@ -24,6 +24,10 @@
 - Error types map to exit codes.
 
 ### Fixed
+- `mask` on PostgreSQL no longer fails at the first batch of a table that uses `null` on a
+  non-text column (`date_of_birth DATE`, the strategy init proposes for it, or a timestamp,
+  numeric or boolean column): an all-NULL column of the batch was typed `text` by `VALUES`,
+  which PostgreSQL refuses to assign. Such a column is now set to a literal NULL.
 - A unique column that another table's foreign key refers to is drafted as `keep` by `init`,
   and `check` reports one given a masking strategy, instead of `mask` failing on the foreign
   key partway through the run (and `pump` on the first child row).
