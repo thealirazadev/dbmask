@@ -122,3 +122,21 @@ def test_json_columns_are_flagged_by_type_on_both_dialects(json_table: Engine) -
     assert profiles.columns["settings"].family == "json"
     assert profiles.columns["settings"].pii == "json"
     assert profiles.columns["visit_count"].pii is None
+
+
+def test_generated_columns_are_marked_on_both_dialects(fixture_schema: Engine) -> None:
+    extra = sa.MetaData()
+    sa.Table(
+        "people",
+        extra,
+        sa.Column("id", sa.Integer, primary_key=True, autoincrement=False),
+        sa.Column("first_name", sa.String(60), nullable=False),
+        sa.Column("full_name", sa.String(130), sa.Computed("upper(first_name)", persisted=True)),
+    )
+    extra.create_all(fixture_schema)
+    try:
+        people = introspect(fixture_schema).tables["people"]
+    finally:
+        extra.drop_all(fixture_schema)
+    assert people.columns["full_name"].generated is True
+    assert people.columns["first_name"].generated is False

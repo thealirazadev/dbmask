@@ -211,3 +211,11 @@ def test_a_failed_overwrite_leaves_the_reviewed_config_untouched(
     assert caught.value.code is ErrorCode.E_CONFIG
     assert path.read_text(encoding="utf-8") == reviewed
     assert sorted(p.name for p in tmp_path.iterdir()) == ["dbmask.toml"]
+
+
+def test_a_generated_pii_column_is_kept_with_a_note() -> None:
+    users = users_table()
+    users.columns["full_name"] = make_column("users", "full_name", generated=True)
+    proposal = propose(users.columns["full_name"], users)
+    assert proposal.rule.strategy == "keep"
+    assert any("generated column" in comment for comment in proposal.comments)

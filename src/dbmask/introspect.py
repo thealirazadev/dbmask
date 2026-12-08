@@ -118,6 +118,8 @@ class ColumnInfo:
     length: int | None
     nullable: bool
     pii: str | None
+    # Computed by the database (GENERATED ALWAYS AS (...)): it takes no written value.
+    generated: bool = False
 
     @property
     def ref(self) -> str:
@@ -308,6 +310,7 @@ def _column(table: str, raw: dict[str, Any]) -> ColumnInfo:
         length=getattr(column_type, "length", None),
         nullable=bool(raw.get("nullable", True)),
         pii=pattern.label if pattern is not None else None,
+        generated=raw.get("computed") is not None,
     )
 
 

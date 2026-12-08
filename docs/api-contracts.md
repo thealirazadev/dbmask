@@ -114,7 +114,8 @@ error[E_DRIFT]: 4 findings (1 pii). fix dbmask.toml and re-run check.
 Checks performed: unknown config keys/strategies; secret present and >= 32 chars; column
 existence both ways; PII-pattern severity split; `null` vs NOT NULL; strategy/type fit; length
 budget (strategy max + unique suffix vs column length); `unique = true` required when a unique
-index covers a masked column; PK/FK columns must be `keep`; masked tables must have a PK; FK
+index covers a masked column; PK/FK columns and generated (computed) columns must be `keep`;
+masked tables must have a PK; FK
 cycle detection; `safety.database_name_pattern` present and matching for mask.
 
 ---

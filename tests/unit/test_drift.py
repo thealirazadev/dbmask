@@ -456,3 +456,19 @@ def test_check_database_name_requires_the_pattern_to_be_configured() -> None:
     with pytest.raises(DbmaskError) as caught:
         check_database_name(make_plan(CLEAN_CONFIG, pattern=None), "app_staging")
     assert caught.value.code is ErrorCode.E_CONFIG
+
+
+def test_a_masked_generated_column_is_a_compat_finding() -> None:
+    table = users_table()
+    table.columns["full_name"] = make_column("users", "full_name", nullable=False, generated=True)
+    finding = only(find_findings(make_plan(CLEAN_CONFIG), make_schema(table)))
+    assert finding.severity == SEVERITY_COMPAT
+    assert finding.subject == "users.full_name"
+    assert "generated" in finding.message and '"keep"' in finding.message
+
+
+def test_a_kept_generated_column_is_fine() -> None:
+    table = users_table()
+    table.columns["full_name"] = make_column("users", "full_name", nullable=False, generated=True)
+    config = {"users": {**CLEAN_CONFIG["users"], "full_name": "keep"}}
+    assert find_findings(make_plan(config), make_schema(table)) == []

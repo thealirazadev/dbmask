@@ -56,6 +56,12 @@ def propose(column: ColumnInfo, table: TableInfo) -> Proposal:
     if column.pii is not None:
         comments.append(f"pii: {pii_reason(column.pii)}")
 
+    if column.generated:
+        if column.pii is not None:
+            comments.append(
+                "generated column: the database computes it, so mask the columns it reads"
+            )
+        return Proposal(_rule(column, "keep"), tuple(comments))
     if column.name in table.primary_key or column.name in table.foreign_key_columns:
         if column.pii is not None:
             comments.append("key column: v1 requires keep so joins survive")

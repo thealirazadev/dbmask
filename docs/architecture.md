@@ -218,7 +218,8 @@ impossible.
    `pii`.
 4. Compatibility: `null` on NOT NULL columns, text strategies on non-text columns, generated
    max length (strategy max + unique suffix) exceeding the column length, `unique = true` missing
-   on a masked column covered by a unique index, non-`keep` on any PK/FK column, masked table
+   on a masked column covered by a unique index, non-`keep` on any PK/FK column or on a generated
+   (computed) column, masked table
    without a PK (mask mode), FK cycle in the graph (pump mode) -> each a named finding.
 5. `mask` additionally requires `safety.database_name_pattern` and that the database name matches.
 

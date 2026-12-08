@@ -151,6 +151,15 @@ def _compatibility(plan: MaskPlan, schema: SchemaModel, mode: str) -> Iterator[F
 
 def _column_findings(rule: ColumnRule, column: ColumnInfo, table: TableInfo) -> Iterator[Finding]:
     key = rule.strategy
+    if key != "keep" and column.generated:
+        # The database refuses any written value; it recomputes the column from the masked
+        # columns it reads, which is where the masking belongs.
+        yield _compat(
+            column,
+            f'generated column must use "keep", not "{key}"; mask the columns it is '
+            "computed from",
+        )
+        return
     if key != "keep":
         # Key stability is an invariant, not a preference: masked keys would break
         # referential integrity, and key translation is backlogged for v2.

@@ -24,6 +24,8 @@
 - Error types map to exit codes.
 
 ### Fixed
+- A generated (computed) column is drafted as `keep` by `init`, and `check` reports one given a
+  masking strategy, instead of `mask` failing at the first UPDATE the database refuses.
 - A failed `mask` run rolls back its open batch before recording the failure, so a half-written
   batch is never committed and the original error is not hidden.
 - The already-masked and incomplete-run guards are checked while holding the single-runner

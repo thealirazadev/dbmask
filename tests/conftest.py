@@ -300,6 +300,7 @@ def make_column(
     length: int | None = 120,
     nullable: bool = True,
     pii: str | None = "auto",
+    generated: bool = False,
 ) -> ColumnInfo:
     """A ColumnInfo for the unit tests; the PII label defaults to the real classification."""
     if pii == "auto":
@@ -313,6 +314,7 @@ def make_column(
         length=length,
         nullable=nullable,
         pii=pii,
+        generated=generated,
     )
 
 
