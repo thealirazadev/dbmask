@@ -270,6 +270,12 @@ impossible.
 2. Source session is set read-only (`SET default_transaction_read_only = on` / MySQL
    `SET SESSION TRANSACTION READ ONLY`): pump can never write to the source, by construction.
 3. Topologically sort tables by FK dependencies (cycles were rejected at check).
+   On PostgreSQL the source is then read in one `REPEATABLE READ` transaction for every table,
+   so a live source is copied as of a single moment (a child row never arrives without its
+   parent), and its snapshot is exported (`pg_export_snapshot`) and held open until the
+   post-run verification has counted the source's rows in that same snapshot. A server that
+   refuses the export still gets the single snapshot; its row counts are then read live. MySQL
+   reads each table in its own transaction, as before.
 4. Per table: stream source rows in PK order from a server-side cursor in `batch_size` chunks,
    mask in memory, and write each chunk as one multi-row INSERT (SQLAlchemy's batched
    executemany) committed on its own. FK order guarantees parents exist before children;

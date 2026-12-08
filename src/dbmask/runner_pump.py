@@ -1,8 +1,10 @@
 """Pump: stream rows from a read-only source, mask them in memory, insert into an empty target.
 
 The source session is made read-only before the first row is read, so no code path here
-can write to it. Tables load parents first (foreign key order; `check` already refused a
-cycle), each one streamed from a server-side cursor in primary key order and inserted in
+can write to it. On PostgreSQL every table is read in one REPEATABLE READ transaction, so a
+live source is copied as of a single moment and a child row never arrives without its
+parent. Tables load parents first (foreign key order; `check` already refused a cycle),
+each one streamed from a server-side cursor in primary key order and inserted in
 `batch_size` chunks. Every chunk commits on its own: a pump that fails part way is not
 resumed but re-run into a fresh target, so a table-wide transaction would buy nothing
 except a long-lived transaction on the target.
@@ -41,7 +43,9 @@ from .audit import (
 from .config import MaskPlan
 from .dialects import (
     advisory_lock,
+    begin_snapshot,
     constraint_name,
+    export_snapshot,
     only_rows,
     refresh_materialized_views,
     require_supported,
@@ -86,6 +90,9 @@ class PumpResult:
     run_id: str
     rows_written: int
     tables_done: int
+    # The source snapshot every table was read in, still open when `hold_snapshot` was asked
+    # for, so verification can count the source's rows as of the same moment.
+    snapshot: str | None = None
 
 
 def load_order(schema: SchemaModel) -> list[str]:
@@ -178,13 +185,37 @@ def pump_plan(
     plan: MaskPlan,
     schema: SchemaModel,
     secret: str,
+    *,
+    hold_snapshot: bool = False,
 ) -> PumpResult:
-    """Copy every configured table from `source` to `target`, masked. `schema` is the source's."""
+    """Copy every configured table from `source` to `target`, masked. `schema` is the source's.
+
+    With `hold_snapshot`, a completed pump leaves the source transaction open and returns
+    its snapshot id (PostgreSQL), and the caller ends it with `source.rollback()`.
+    """
     require_supported(source)
     require_supported(target)
     order = load_order(schema)
     set_read_only(source)
+    try:
+        result = _pump(source, target, engine, plan, schema, secret, order)
+    except BaseException:
+        source.rollback()
+        raise
+    if not (hold_snapshot and result.snapshot):
+        source.rollback()  # end the source snapshot
+    return result
 
+
+def _pump(
+    source: Connection,
+    target: Connection,
+    engine: StrategyEngine,
+    plan: MaskPlan,
+    schema: SchemaModel,
+    secret: str,
+    order: list[str],
+) -> PumpResult:
     with advisory_lock(target, target.engine.url.database or ""):
         # Both refusals come before the audit tables are created: a refused target is
         # left exactly as it was found.
@@ -213,8 +244,10 @@ def pump_plan(
 
         written = 0
         try:
+            one_snapshot = begin_snapshot(source)
+            snapshot = export_snapshot(source) if one_snapshot else None
             for name in order:
-                rows = _pump_table(source, target, engine, plan, schema, name)
+                rows = _pump_table(source, target, engine, plan, schema, name, one_snapshot)
                 written += rows
                 log_event("pump.table_done", table=name, rows=rows)
             # A target materialized view that holds rows was built before the load; rebuild it
@@ -233,7 +266,9 @@ def pump_plan(
         finish_run(target, run_id, STATUS_COMPLETED, written)
         target.commit()
         log_event("pump.completed", run_id=run_id, rows=written)
-        return PumpResult(run_id=run_id, rows_written=written, tables_done=len(order))
+        return PumpResult(
+            run_id=run_id, rows_written=written, tables_done=len(order), snapshot=snapshot
+        )
 
 
 def _row_count(connection: Connection, name: str, only: bool) -> int:
@@ -249,6 +284,7 @@ def _pump_table(
     plan: MaskPlan,
     schema: SchemaModel,
     name: str,
+    one_snapshot: bool,
 ) -> int:
     rules = plan.tables[name]
     info = schema.tables[name]
@@ -287,5 +323,6 @@ def _pump_table(
         detail = type(exc).__name__ + (f", constraint {constraint}" if constraint else "")
         raise DbmaskError(ErrorCode.E_MASK, f"pumping table {name} failed ({detail})") from None
     finally:
-        source.rollback()  # end the read snapshot of this table
+        if not one_snapshot:
+            source.rollback()  # end the read snapshot of this table
     return total

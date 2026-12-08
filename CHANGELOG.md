@@ -24,6 +24,11 @@
 - Error types map to exit codes.
 
 ### Fixed
+- `pump` from a live PostgreSQL source read each table in its own transaction, so a row written
+  while it ran could appear in a child table without its parent and fail the run on a foreign
+  key (or arrive as an orphan without one). The whole pump now reads one `REPEATABLE READ`
+  snapshot of the source, and its post-run row counts read the source in that same snapshot.
+  MySQL sources are unchanged.
 - PostgreSQL materialized views kept the real values after `mask`, and post-run verification
   still passed: each stores its own copy of the rows it was built from. `mask` (and `pump`, on
   the target) now refreshes every materialized view that holds rows, dependencies first, before

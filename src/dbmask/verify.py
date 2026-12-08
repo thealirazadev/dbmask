@@ -40,7 +40,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.selectable import NamedFromClause
 
 from .config import JoinPair, MaskPlan
-from .dialects import materialized_views, only_rows, set_read_only
+from .dialects import materialized_views, only_rows, set_read_only, use_snapshot
 from .errors import DbmaskError, ErrorCode
 from .introspect import ForeignKeyInfo, SchemaModel, UniqueIndexInfo
 from .logging import log_event
@@ -110,11 +110,13 @@ def verify_database(
     plan: MaskPlan,
     schema: SchemaModel,
     source: Engine | None = None,
+    source_snapshot: str | None = None,
 ) -> VerifyOutcome:
     """Run every check against `engine` (and `source` for row counts), logging each result.
 
     Both sessions are set read-only before the first query, so verify cannot write even if
-    a future check is wrong.
+    a future check is wrong. `source_snapshot`, the snapshot a pump read the source in, makes
+    the source's row counts those of the rows that were pumped, even on a live source.
     """
     require_join_columns(plan, schema)
     results: list[CheckResult] = []
@@ -123,7 +125,9 @@ def verify_database(
             result.log()
             results.append(result)
         if source is not None:
-            with _read_only_session(source, "the source database") as source_connection:
+            with _read_only_session(
+                source, "the source database", source_snapshot
+            ) as source_connection:
                 for result in _rowcount_checks(connection, source_connection, plan, schema):
                     result.log()
                     results.append(result)
@@ -131,7 +135,9 @@ def verify_database(
 
 
 @contextmanager
-def _read_only_session(engine: Engine, what: str) -> Iterator[Connection]:
+def _read_only_session(
+    engine: Engine, what: str, snapshot: str | None = None
+) -> Iterator[Connection]:
     """A connection that cannot write, discarded afterwards instead of pooled.
 
     The read-only setting is session scoped, so returning the connection to the pool would
@@ -142,6 +148,8 @@ def _read_only_session(engine: Engine, what: str) -> Iterator[Connection]:
         try:
             try:
                 set_read_only(connection)
+                if snapshot is not None:
+                    use_snapshot(connection, snapshot)
             except SQLAlchemyError as exc:
                 raise DbmaskError(
                     ErrorCode.E_CONNECT,

@@ -315,6 +315,54 @@ def set_read_only(connection: Connection) -> None:
     connection.commit()
 
 
+def begin_snapshot(connection: Connection) -> bool:
+    """Open one REPEATABLE READ transaction for every later read; True if it was opened.
+
+    PostgreSQL takes the snapshot at the first query of that transaction and keeps it until
+    the transaction ends, so a source read table by table still shows every table as of
+    the same moment: a parent and the children referring to it always arrive together. MySQL
+    is left as before, each table read in its own transaction.
+    """
+    if connection.dialect.name != POSTGRESQL:
+        return False
+    connection.execute(sa.text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+    return True
+
+
+# What pg_export_snapshot() returns, e.g. 00000003-0000001B-1. Checked before it is written
+# into SET TRANSACTION SNAPSHOT, which takes a literal and no bound parameter.
+_SNAPSHOT_ID: Final = re.compile(r"[0-9A-F]+-[0-9A-F]+-[0-9]+")
+
+
+def export_snapshot(connection: Connection) -> str | None:
+    """The id of the snapshot transaction `begin_snapshot` opened, for `use_snapshot`, or None.
+
+    Call it before the first read. A server that refuses to export one (PostgreSQL exports
+    none from a subtransaction, so no savepoint can shield the refusal) has its transaction
+    ended and a fresh snapshot transaction opened: the reads stay consistent with each
+    other, the snapshot is only not shareable.
+    """
+    if connection.dialect.name != POSTGRESQL:
+        return None
+    try:
+        value = str(connection.execute(sa.text("SELECT pg_export_snapshot()")).scalar_one())
+    except SQLAlchemyError as exc:
+        log_event("run.snapshot_not_exported", error=type(exc).__name__)
+        connection.rollback()
+        begin_snapshot(connection)
+        return None
+    return value if _SNAPSHOT_ID.fullmatch(value) else None
+
+
+def use_snapshot(connection: Connection, snapshot: str) -> None:
+    """Read this session's next transaction as of `snapshot`, which another session exported
+    and still holds open (PostgreSQL)."""
+    if not _SNAPSHOT_ID.fullmatch(snapshot):
+        raise DbmaskError(ErrorCode.E_INTERNAL, "malformed snapshot id")
+    connection.execute(sa.text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+    connection.execute(sa.text(f"SET TRANSACTION SNAPSHOT '{snapshot}'"))
+
+
 def batch_select(
     table: sa.Table,
     pk_names: Sequence[str],

@@ -199,6 +199,12 @@ verification passed: 14 checks
 | `--dry-run` | Preflight and the table load order; reads the target only to confirm it is empty. |
 | `--report PATH` | Write the JSON audit report (`mode` is `pump`; the audit row lives in the target). |
 
+On PostgreSQL the source is read in one `REPEATABLE READ` snapshot for every table, and the
+post-run row counts read the source in that same snapshot, so a live source is copied, and
+verified, as of the moment the pump started; rows written to it meanwhile are not copied and do
+not fail the row-count checks. Standalone `dbmask verify --source-url` counts the source as it is
+when verify runs.
+
 After the last table, the target's PostgreSQL materialized views that hold rows are refreshed
 from the masked rows, as for `mask`; one created `WITH NO DATA` is left empty.
 

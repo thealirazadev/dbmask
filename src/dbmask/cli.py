@@ -418,12 +418,19 @@ def pump(
                 click.echo("nothing was written")
                 return
             strategy_engine = StrategyEngine(secret, plan.locale, plan.settings.cache_size)
-            result = pump_plan(source, target, strategy_engine, plan, schema, secret)
-            # The read-only setting is session scoped: never hand it back to the pool.
-            source.invalidate()
-            click.echo(f"pumped {result.rows_written} rows across {result.tables_done} tables")
-
-            outcome = verify_database(target_engine, plan, schema, source_engine)
+            try:
+                # The source snapshot stays open through verification, so the row counts
+                # compare the target with the very rows that were read, even on a live source.
+                result = pump_plan(
+                    source, target, strategy_engine, plan, schema, secret, hold_snapshot=True
+                )
+                click.echo(f"pumped {result.rows_written} rows across {result.tables_done} tables")
+                outcome = verify_database(
+                    target_engine, plan, schema, source_engine, result.snapshot
+                )
+            finally:
+                # The read-only setting is session scoped: never hand it back to the pool.
+                source.invalidate()
             if outcome.passed:
                 click.echo(f"verification passed: {outcome.summary()}")
             _finish(report, target, plan, "pump", result.run_id, result.rows_written, outcome)
