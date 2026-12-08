@@ -120,3 +120,64 @@ def test_a_pumped_serial_column_hands_out_the_next_free_key(pump_target: Engine)
         assert inserted == 8
     finally:
         table.drop(pump_target)
+
+
+def test_identity_keys_are_kept_and_generated_columns_recomputed(
+    engine: Engine, target_engine: Engine
+) -> None:
+    """GENERATED ALWAYS columns refuse explicit values: keys are overridden, computed skipped."""
+    if engine.dialect.name != "postgresql":
+        pytest.skip("identity columns are PostgreSQL syntax")
+    from dbmask.introspect import SchemaModel, introspect
+    from dbmask.runner_pump import pump_plan
+    from dbmask.strategies import StrategyEngine
+    from tests.conftest import make_plan
+
+    ddl = (
+        "CREATE TABLE pump_ident ("
+        " id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY, label TEXT NOT NULL,"
+        " shout TEXT GENERATED ALWAYS AS (upper(label)) STORED)"
+    )
+    for created in (engine, target_engine):
+        with created.begin() as connection:
+            connection.execute(sa.text("DROP TABLE IF EXISTS pump_ident"))
+            connection.execute(sa.text(ddl))
+    try:
+        with engine.begin() as connection:
+            connection.execute(sa.text("INSERT INTO pump_ident (label) VALUES ('a'), ('b'), ('c')"))
+            connection.execute(sa.text("DELETE FROM pump_ident WHERE id = 2"))
+        full = introspect(engine)
+        schema = SchemaModel(
+            database=full.database,
+            dialect=full.dialect,
+            tables={"pump_ident": full.tables["pump_ident"]},
+        )
+        plan = make_plan({"pump_ident": {"id": "keep", "label": "keep", "shout": "keep"}})
+
+        with engine.connect() as source, target_engine.connect() as target:
+            try:
+                result = pump_plan(
+                    source, target, StrategyEngine(TEST_SECRET), plan, schema, TEST_SECRET
+                )
+            finally:
+                source.invalidate()  # the session is read-only; keep it out of the pool
+
+        assert result.rows_written == 2
+        with target_engine.begin() as connection:
+            copied = connection.execute(
+                sa.text("SELECT id, label, shout FROM pump_ident ORDER BY id")
+            ).all()
+            assert [tuple(row) for row in copied] == [(1, "a", "A"), (3, "c", "C")]
+            # The identity sequence was moved past the pumped keys.
+            next_id = connection.execute(
+                sa.text("INSERT INTO pump_ident (label) VALUES ('d') RETURNING id")
+            ).scalar_one()
+            assert next_id == 4
+    finally:
+        from dbmask.audit import metadata as audit_metadata
+
+        for created in (engine, target_engine):
+            with created.begin() as connection:
+                connection.execute(sa.text("DROP TABLE IF EXISTS pump_ident"))
+        with target_engine.begin() as connection:
+            audit_metadata.drop_all(connection, checkfirst=True)

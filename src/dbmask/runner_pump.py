@@ -20,6 +20,9 @@ from uuid import uuid4
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.compiler import SQLCompiler
+from sqlalchemy.sql.dml import Insert
 
 from . import __version__
 from .audit import (
@@ -41,6 +44,33 @@ from .errors import DbmaskError, ErrorCode
 from .introspect import SchemaModel
 from .logging import log_event
 from .strategies import StrategyEngine
+
+
+class _OverridingInsert(Insert):
+    """`INSERT ... OVERRIDING SYSTEM VALUE`: keeps explicit keys in GENERATED ALWAYS columns.
+
+    PostgreSQL refuses any value for a `GENERATED ALWAYS AS IDENTITY` column unless the insert
+    says so, and pumped rows must keep their source keys for their children's foreign keys.
+    """
+
+    inherit_cache = True
+
+
+@compiles(_OverridingInsert, "postgresql")
+def _compile_overriding_insert(
+    element: _OverridingInsert, compiler: SQLCompiler, **kw: object
+) -> str:
+    # The clause sits between the column list and VALUES; the batched multi-row form
+    # SQLAlchemy sends repeats only the VALUES tuple, so the clause stays in place.
+    sql: str = compiler.visit_insert(element, **kw)
+    return sql.replace(") VALUES (", ") OVERRIDING SYSTEM VALUE VALUES (", 1)
+
+
+def _insert_for(table: sa.Table) -> Insert:
+    """The INSERT for `table`, overriding identity columns that refuse explicit values."""
+    if any(column.identity is not None and column.identity.always for column in table.columns):
+        return _OverridingInsert(table)
+    return sa.insert(table)
 
 
 @dataclass(frozen=True)
@@ -217,15 +247,19 @@ def _pump_table(
         .order_by(*(source_table.c[column] for column in info.primary_key))
         .execution_options(yield_per=plan.settings.batch_size)
     )
+    # A generated column (GENERATED ALWAYS AS (...) STORED, or MySQL's generated columns)
+    # takes no value at all: the target computes it from the masked columns it derives from.
+    written = [column for column in columns if target_table.c[column].computed is None]
+    insert = _insert_for(target_table)
     total = 0
     try:
         for chunk in source.execute(statement).partitions():
             originals = [dict(record._mapping) for record in chunk]
             rows = [
-                {column: engine.mask(rules[column], row[column], row) for column in columns}
+                {column: engine.mask(rules[column], row[column], row) for column in written}
                 for row in originals
             ]
-            target.execute(sa.insert(target_table), rows)
+            target.execute(insert, rows)
             target.commit()
             total += len(rows)
             log_event("pump.batch_done", table=name, rows_in_batch=len(rows), rows_total=total)

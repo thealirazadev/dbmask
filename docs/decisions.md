@@ -233,4 +233,7 @@ Masking goes through the same `StrategyEngine` as `mask`, and an integration tes
 masks the source in place and compares the two row for row. Pumped rows carry their own keys,
 which a PostgreSQL sequence does not see, so each owned sequence is moved past the highest key
 after its table loads; without that the staging app's first insert fails on key 1. MySQL's
-AUTO_INCREMENT advances past explicit values on its own.
+AUTO_INCREMENT advances past explicit values on its own. A PostgreSQL `GENERATED ALWAYS AS
+IDENTITY` key refuses an explicit value, so its table is loaded with `OVERRIDING SYSTEM VALUE`;
+a generated (computed) column takes no value at all and is left for the target to compute from
+the masked columns it derives from.
