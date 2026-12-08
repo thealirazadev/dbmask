@@ -95,7 +95,10 @@ length are all findings. Length budgets use declared per-strategy ceilings (emai
 phone 32, address 128, hash 64, plus 13 characters when `unique` is set), and a unit test samples
 many seeds and fails if a Faker upgrade widens output past them. `hash` keeps the full 64-character
 digest instead of truncating to the column, because truncation weakens uniqueness; a column too
-short for it is reported as incompatible instead.
+short for it is reported as incompatible instead. An enum (PostgreSQL or MySQL `ENUM`, MySQL `SET`)
+is not text here, although SQLAlchemy reflects it as a String: it accepts only its own labels, and
+PostgreSQL refuses even a valid label written from a text value, so `null` and `keep` are the only
+strategies it takes.
 
 A unique index over an expression (`UNIQUE (lower(email))`) reports `column_names = [None]` on
 PostgreSQL. That was first turned into a column literally named "None", and a masked column under

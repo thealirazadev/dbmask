@@ -24,6 +24,10 @@
 - Error types map to exit codes.
 
 ### Fixed
+- Enum columns (PostgreSQL and MySQL `ENUM`, MySQL `SET`) are no longer treated as text. init
+  proposed `redact` "MASKED" for one named like `address_type` and `check` passed, so the run
+  failed at that table's first UPDATE; init now proposes `null` (or `keep` with a TODO when NOT
+  NULL) and `check` reports a generating or redacting strategy on an enum.
 - `mask` on PostgreSQL no longer fails at the first batch of a table that uses `null` on a
   non-text column (`date_of_birth DATE`, the strategy init proposes for it, or a timestamp,
   numeric or boolean column): an all-NULL column of the batch was typed `text` by `VALUES`,

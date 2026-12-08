@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import mysql
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import ArgumentError
 
@@ -34,6 +35,7 @@ OWNED_TABLES: Final = frozenset({"dbmask_audit", "dbmask_progress"})
 
 TEXT_FAMILY: Final = "text"
 JSON_FAMILY: Final = "json"
+ENUM_FAMILY: Final = "enum"
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,20 +320,33 @@ def _column(table: str, raw: dict[str, Any]) -> ColumnInfo:
     column_type = raw["type"]
     family = type_family(column_type)
     pattern = classify(raw["name"], family)
+    enum = family == ENUM_FAMILY
     return ColumnInfo(
         table=table,
         name=raw["name"],
         family=family,
-        type_name=str(column_type),
-        length=getattr(column_type, "length", None),
+        # An enum renders as VARCHAR(n) (n = its longest label), which reads as free text.
+        type_name=_enum_type_name(column_type) if enum else str(column_type),
+        length=None if enum else getattr(column_type, "length", None),
         nullable=bool(raw.get("nullable", True)),
         pii=pattern.label if pattern is not None else None,
         generated=raw.get("computed") is not None,
     )
 
 
+def _enum_type_name(column_type: sa.types.TypeEngine[Any]) -> str:
+    kind = "SET" if isinstance(column_type, mysql.SET) else "ENUM"
+    name = getattr(column_type, "name", None)
+    return f"{kind} {name}" if name else kind
+
+
 def type_family(column_type: sa.types.TypeEngine[Any]) -> str:
     """Coarse type family used for strategy compatibility. Text is the only one that masks."""
+    if isinstance(column_type, sa.Enum | mysql.SET):
+        # Both subclass String, but they accept only their own labels: a generated or
+        # redacted value is refused (PostgreSQL even refuses a valid label written from
+        # text), so they are not text for masking purposes.
+        return ENUM_FAMILY
     if isinstance(column_type, sa.String):
         return TEXT_FAMILY
     if isinstance(column_type, sa.JSON):

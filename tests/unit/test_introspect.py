@@ -8,6 +8,7 @@ from sqlalchemy.dialects import mysql, postgresql
 
 from dbmask.errors import DbmaskError, ErrorCode
 from dbmask.introspect import (
+    ENUM_FAMILY,
     JSON_FAMILY,
     OWNED_TABLES,
     PII_PATTERNS,
@@ -76,7 +77,12 @@ def test_pattern_labels_are_unique() -> None:
     [
         (sa.String(20), TEXT_FAMILY),
         (sa.Text(), TEXT_FAMILY),
-        (sa.Enum("a", "b", name="e"), TEXT_FAMILY),
+        (sa.Enum("a", "b", name="e"), ENUM_FAMILY),
+        (postgresql.ENUM("a", "b", name="e"), ENUM_FAMILY),
+        (mysql.ENUM("a", "b"), ENUM_FAMILY),
+        (mysql.SET("a", "b"), ENUM_FAMILY),
+        (postgresql.CITEXT(), TEXT_FAMILY),
+        (sa.CHAR(5), TEXT_FAMILY),
         (sa.Integer(), "integer"),
         (sa.BigInteger(), "integer"),
         (sa.Boolean(), "boolean"),
