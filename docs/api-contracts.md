@@ -163,8 +163,9 @@ error[E_SAFETY]: resume refused: config hash changed since run 9b1d44 started
 error[E_SAFETY]: another dbmask process holds the lock on this database
 ```
 
-Write failure (exit 1): `error[E_MASK]: unique constraint ix_users_email violated writing batch
-41 of users; batch rolled back`.
+Write failure (exit 1): `error[E_MASK]: batch 41 of users failed (IntegrityError, constraint
+ix_users_email); batch rolled back`. Only the exception class and the constraint name are shown,
+never the driver's message, which can quote the refused row.
 
 ---
 

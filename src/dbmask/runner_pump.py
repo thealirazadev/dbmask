@@ -39,7 +39,13 @@ from .audit import (
     utcnow,
 )
 from .config import MaskPlan
-from .dialects import advisory_lock, require_supported, set_read_only, sync_sequences
+from .dialects import (
+    advisory_lock,
+    constraint_name,
+    require_supported,
+    set_read_only,
+    sync_sequences,
+)
 from .errors import DbmaskError, ErrorCode
 from .introspect import SchemaModel
 from .logging import log_event
@@ -266,10 +272,10 @@ def _pump_table(
         sync_sequences(target, target_table)
         target.commit()
     except SQLAlchemyError as exc:
-        # Only the class: a driver message can quote the failing row's values.
-        raise DbmaskError(
-            ErrorCode.E_MASK, f"pumping table {name} failed ({type(exc).__name__})"
-        ) from None
+        # Only the class and the constraint name: a driver message can quote the row.
+        constraint = constraint_name(exc)
+        detail = type(exc).__name__ + (f", constraint {constraint}" if constraint else "")
+        raise DbmaskError(ErrorCode.E_MASK, f"pumping table {name} failed ({detail})") from None
     finally:
         source.rollback()  # end the read snapshot of this table
     return total

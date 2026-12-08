@@ -24,6 +24,9 @@
 - Error types map to exit codes.
 
 ### Fixed
+- A unique, CHECK or NOT NULL violation during `mask` is reported as `E_MASK` naming the batch,
+  the table and the constraint, as documented, instead of `E_INTERNAL: unexpected
+  IntegrityError ... report it`. `pump` write failures name the constraint too.
 - Enum columns (PostgreSQL and MySQL `ENUM`, MySQL `SET`) are no longer treated as text. init
   proposed `redact` "MASKED" for one named like `address_type` and `check` passed, so the run
   failed at that table's first UPDATE; init now proposes `null` (or `keep` with a TODO when NOT

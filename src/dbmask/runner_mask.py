@@ -21,6 +21,7 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import SQLAlchemyError
 
 from .audit import (
     MODE_MASK,
@@ -40,7 +41,13 @@ from .audit import (
 )
 from .config import MaskPlan
 from .cursor import decode_cursor, encode_cursor
-from .dialects import advisory_lock, batch_select, require_supported, update_batch
+from .dialects import (
+    advisory_lock,
+    batch_select,
+    constraint_name,
+    require_supported,
+    update_batch,
+)
 from .errors import DbmaskError, ErrorCode
 from .introspect import SchemaModel
 from .logging import log_event
@@ -150,53 +157,66 @@ def _mask_table(
     metadata = sa.MetaData()
     sa_table = sa.Table(table_name, metadata, autoload_with=connection)
 
-    while True:
-        # Load next batch
-        select_stmt = batch_select(
-            sa_table,
-            pk_names,
-            select_names,
-            last_pk,
-            batch_size,
-        )
-        rows = connection.execute(select_stmt).fetchall()
-        if not rows:
-            break
+    try:
+        while True:
+            # Load next batch
+            select_stmt = batch_select(
+                sa_table,
+                pk_names,
+                select_names,
+                last_pk,
+                batch_size,
+            )
+            rows = connection.execute(select_stmt).fetchall()
+            if not rows:
+                break
 
-        # Convert rows to dicts for masking
-        row_dicts = [dict(row._mapping) for row in rows]
+            # Convert rows to dicts for masking
+            row_dicts = [dict(row._mapping) for row in rows]
 
-        # Mask the values
-        masked_rows = []
-        for row_dict in row_dicts:
-            masked_row = {}
-            # Keep PK columns unchanged
-            for name in pk_names:
-                masked_row[name] = row_dict[name]
-            # Mask other columns
-            for name in masked_names:
-                rule = rules[name]
-                masked_row[name] = engine.mask(rule, row_dict.get(name), row_dict)
-            masked_rows.append(masked_row)
+            # Mask the values
+            masked_rows = []
+            for row_dict in row_dicts:
+                masked_row = {}
+                # Keep PK columns unchanged
+                for name in pk_names:
+                    masked_row[name] = row_dict[name]
+                # Mask other columns
+                for name in masked_names:
+                    rule = rules[name]
+                    masked_row[name] = engine.mask(rule, row_dict.get(name), row_dict)
+                masked_rows.append(masked_row)
 
-        # The cursor is encoded before anything is written, so a key type it cannot record
-        # fails the run with this batch untouched rather than mid-transaction.
-        last_row = row_dicts[-1]
-        last_pk = [last_row[name] for name in pk_names]
-        cursor = encode_cursor(last_pk)
+            # The cursor is encoded before anything is written, so a key type it cannot record
+            # fails the run with this batch untouched rather than mid-transaction.
+            last_row = row_dicts[-1]
+            last_pk = [last_row[name] for name in pk_names]
+            cursor = encode_cursor(last_pk)
 
-        # Write this batch and update progress in one transaction
-        update_batch(connection, sa_table, pk_names, masked_names, masked_rows)
-        total_rows += len(rows)
-        upsert_progress(connection, run_id, table_name, cursor, total_rows)
+            # Write this batch and update progress in one transaction
+            update_batch(connection, sa_table, pk_names, masked_names, masked_rows)
+            total_rows += len(rows)
+            upsert_progress(connection, run_id, table_name, cursor, total_rows)
 
-        connection.commit()
-        log_event(
-            "mask.batch_done",
-            table=table_name,
-            rows_in_batch=len(rows),
-            rows_total=total_rows,
-        )
+            connection.commit()
+            log_event(
+                "mask.batch_done",
+                table=table_name,
+                rows_in_batch=len(rows),
+                rows_total=total_rows,
+            )
+
+    except SQLAlchemyError as exc:
+        # A unique, CHECK or NOT NULL violation lands here: the database is the final
+        # validator of values dbmask cannot predict, and mask_plan rolls the batch back.
+        # Only the class and the constraint name: a driver message can quote the row.
+        constraint = constraint_name(exc)
+        detail = type(exc).__name__ + (f", constraint {constraint}" if constraint else "")
+        raise DbmaskError(
+            ErrorCode.E_MASK,
+            f"batch {total_rows // batch_size + 1} of {table_name} failed ({detail}); "
+            "batch rolled back",
+        ) from None
 
     return total_rows
 

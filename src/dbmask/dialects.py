@@ -13,6 +13,7 @@ VALUES-in-UPDATE form and takes an executemany of UPDATE-by-primary-key instead.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Final
@@ -29,6 +30,12 @@ POSTGRESQL: Final = "postgresql"
 MYSQL: Final = "mysql"
 SUPPORTED_DIALECTS: Final = (POSTGRESQL, MYSQL)
 
+# MySQL names the constraint in the message text only: "Duplicate entry '...' for key
+# 'users.ix_users_email'", "Check constraint 'ck_x' is violated.", "... CONSTRAINT `fk_x`
+# FOREIGN KEY ...". The duplicate entry quotes the row's value first, so only the last match
+# is taken, and nothing else of the message is ever used.
+_MYSQL_CONSTRAINT: Final = re.compile(r"(?:for key|constraint) [`']([^`']+)[`']", re.IGNORECASE)
+
 _LOCK_PREFIX: Final = "dbmask:"
 _MYSQL_LOCK_NAME_LIMIT: Final = 64
 
@@ -43,6 +50,25 @@ def require_supported(connection: Connection) -> str:
             + " and ".join(SUPPORTED_DIALECTS),
         )
     return name
+
+
+def constraint_name(exc: SQLAlchemyError) -> str | None:
+    """The constraint a driver error names, if it names one. Never any other part of it.
+
+    Driver messages can quote the refused row's values, so an error shown to the operator
+    carries this name and the exception class, not the message.
+    """
+    original = getattr(exc, "orig", None)
+    name = getattr(getattr(original, "diag", None), "constraint_name", None)
+    if isinstance(name, str) and name:
+        return name  # psycopg reports it as a structured field
+    args: tuple[object, ...] = tuple(getattr(original, "args", ()))
+    message = args[1] if len(args) >= 2 else None
+    if isinstance(message, str):
+        found = _MYSQL_CONSTRAINT.findall(message)
+        if found:
+            return str(found[-1])
+    return None
 
 
 def lock_key(database: str) -> int:
