@@ -143,6 +143,7 @@ def _mask_table(
     work = plan.table_work(table_name, pk_names)
     select_names = list(work.select)
     masked_names = list(work.masked)
+    only = table_name in schema.inheritance_parents
 
     total_rows = 0
     last_pk: Sequence[object] | None = None
@@ -166,6 +167,7 @@ def _mask_table(
                 select_names,
                 last_pk,
                 batch_size,
+                only,
             )
             rows = connection.execute(select_stmt).fetchall()
             if not rows:
@@ -194,7 +196,7 @@ def _mask_table(
             cursor = encode_cursor(last_pk)
 
             # Write this batch and update progress in one transaction
-            update_batch(connection, sa_table, pk_names, masked_names, masked_rows)
+            update_batch(connection, sa_table, pk_names, masked_names, masked_rows, only)
             total_rows += len(rows)
             upsert_progress(connection, run_id, table_name, cursor, total_rows)
 

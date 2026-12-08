@@ -24,6 +24,12 @@
 - Error types map to exit codes.
 
 ### Fixed
+- PostgreSQL tables that inherit from another table (`INHERITS`) are no longer masked twice.
+  A statement on the parent also read and rewrote the inheriting tables' rows, and because
+  primary keys are not inherited a child row could share a parent row's key, so a parent row
+  could even take a child row's masked value. `pump` copied the children's rows into the
+  parent as well and failed on its primary key, and `verify` checked a parent's unique index
+  over the children's rows too. Every statement on an inheritance parent now reads `ONLY` it.
 - PostgreSQL partitions are no longer configured and processed as tables of their own beside
   their partitioned parent. `mask` rewrote every partitioned row twice (the parent's pass, then
   the partition's, masking the masked value), so those values matched no other table or pump;

@@ -14,6 +14,9 @@ Four kinds of check, as designed in docs/architecture.md:
 - `rowcount`: per configured table, `count(*)` against a source database, only when one is
   given.
 
+A PostgreSQL inheritance parent is scanned `ONLY`, over its own rows: its keys and indexes
+do not cover the rows of the tables that inherit from it, which are checked as their own.
+
 The orphan scans use NOT EXISTS rather than a LEFT JOIN, so a left side that is not unique
 (logical join pairs carry no constraint) cannot multiply rows into a false count.
 
@@ -34,7 +37,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.selectable import NamedFromClause
 
 from .config import JoinPair, MaskPlan
-from .dialects import set_read_only
+from .dialects import only_rows, set_read_only
 from .errors import DbmaskError, ErrorCode
 from .introspect import ForeignKeyInfo, SchemaModel, UniqueIndexInfo
 from .logging import log_event
@@ -148,17 +151,18 @@ def _read_only_session(engine: Engine, what: str) -> Iterator[Connection]:
 def _consistency_checks(
     connection: Connection, plan: MaskPlan, schema: SchemaModel
 ) -> Iterator[CheckResult]:
+    parents = schema.inheritance_parents
     for table_name in sorted(schema.tables):
         for key in schema.tables[table_name].foreign_keys:
             if key.referred_table not in schema.tables:
                 # A key into another schema: the parent is outside what dbmask introspects.
                 log_event("verify.check_skipped", check=CHECK_FK, fk=key.name, reason="parent")
                 continue
-            orphans = _count(connection, f"{CHECK_FK} {key.name}", fk_orphans(key))
+            orphans = _count(connection, f"{CHECK_FK} {key.name}", fk_orphans(key, parents))
             yield CheckResult(CHECK_FK, (("fk", key.name), ("orphans", orphans)), orphans == 0)
 
     for join in plan.joins:
-        orphans = _count(connection, f"{CHECK_JOIN} {join.label}", join_orphans(join))
+        orphans = _count(connection, f"{CHECK_JOIN} {join.label}", join_orphans(join, parents))
         yield CheckResult(CHECK_JOIN, (("pair", join.label), ("orphans", orphans)), orphans == 0)
 
     for table_name, index in _masked_unique_indexes(plan, schema):
@@ -172,7 +176,7 @@ def _consistency_checks(
         duplicates = _count(
             connection,
             f"{CHECK_UNIQUE} {index.name}",
-            duplicate_groups(table_name, index.columns),
+            duplicate_groups(table_name, index.columns, table_name in parents),
         )
         yield CheckResult(
             CHECK_UNIQUE, (("index", index.name), ("duplicates", duplicates)), duplicates == 0
@@ -210,7 +214,8 @@ def _rowcount_checks(
     for table_name in sorted(plan.tables):
         if table_name not in schema.tables:
             continue
-        target_rows = _count(target, table_name, row_count(table_name))
+        only = table_name in schema.inheritance_parents
+        target_rows = _count(target, table_name, row_count(table_name, only))
         if table_name not in source_tables:
             yield CheckResult(
                 CHECK_ROWCOUNT,
@@ -218,7 +223,7 @@ def _rowcount_checks(
                 False,
             )
             continue
-        source_rows = _count(source, table_name, row_count(table_name))
+        source_rows = _count(source, table_name, row_count(table_name, only))
         yield CheckResult(
             CHECK_ROWCOUNT,
             (("table", table_name), ("source", source_rows), ("target", target_rows)),
@@ -249,49 +254,65 @@ def _orphans(
     child_columns: Sequence[str],
     parent_table: str,
     parent_columns: Sequence[str],
+    parents: frozenset[str] = frozenset(),
 ) -> sa.Select[tuple[int]]:
     """Child rows whose key is fully non-NULL and matches no parent row.
 
     A key with any NULL column is not checked, which is MATCH SIMPLE, the default both
-    databases apply to the foreign key itself.
+    databases apply to the foreign key itself. A side that is an inheritance parent (in
+    `parents`) is read ONLY, as the foreign key itself reads it.
     """
     child = _table(child_table, child_columns, "dbmask_child")
     parent = _table(parent_table, parent_columns, "dbmask_parent")
-    match = sa.exists().where(
-        *(
-            parent.c[p_name] == child.c[c_name]
-            for c_name, p_name in zip(child_columns, parent_columns, strict=True)
-        )
-    )
-    return (
+    match = only_rows(
+        sa.select(sa.literal(1))
+        .select_from(parent)
+        .where(
+            *(
+                parent.c[p_name] == child.c[c_name]
+                for c_name, p_name in zip(child_columns, parent_columns, strict=True)
+            )
+        ),
+        parent,
+        parent_table in parents,
+    ).exists()
+    return only_rows(
         sa.select(sa.func.count())
         .select_from(child)
-        .where(*(child.c[name].is_not(None) for name in child_columns), ~match)
+        .where(*(child.c[name].is_not(None) for name in child_columns), ~match),
+        child,
+        child_table in parents,
     )
 
 
-def fk_orphans(key: ForeignKeyInfo) -> sa.Select[tuple[int]]:
-    return _orphans(key.table, key.columns, key.referred_table, key.referred_columns)
+def fk_orphans(key: ForeignKeyInfo, parents: frozenset[str] = frozenset()) -> sa.Select[tuple[int]]:
+    return _orphans(key.table, key.columns, key.referred_table, key.referred_columns, parents)
 
 
-def join_orphans(join: JoinPair) -> sa.Select[tuple[int]]:
-    return _orphans(join.right_table, (join.right_column,), join.left_table, (join.left_column,))
+def join_orphans(join: JoinPair, parents: frozenset[str] = frozenset()) -> sa.Select[tuple[int]]:
+    return _orphans(
+        join.right_table, (join.right_column,), join.left_table, (join.left_column,), parents
+    )
 
 
-def duplicate_groups(table_name: str, columns: Sequence[str]) -> sa.Select[tuple[int]]:
+def duplicate_groups(
+    table_name: str, columns: Sequence[str], only: bool = False
+) -> sa.Select[tuple[int]]:
     """Distinct key values held by more than one row. Rows with a NULL key part are exempt,
     as they are from the index itself."""
     table = _table(table_name, columns, "dbmask_t")
     keys = [table.c[name] for name in columns]
-    groups = (
+    groups = only_rows(
         sa.select(*keys)
         .where(*(key.is_not(None) for key in keys))
         .group_by(*keys)
-        .having(sa.func.count() > 1)
-        .subquery("dbmask_groups")
-    )
+        .having(sa.func.count() > 1),
+        table,
+        only,
+    ).subquery("dbmask_groups")
     return sa.select(sa.func.count()).select_from(groups)
 
 
-def row_count(table_name: str) -> sa.Select[tuple[int]]:
-    return sa.select(sa.func.count()).select_from(sa.table(table_name))
+def row_count(table_name: str, only: bool = False) -> sa.Select[tuple[int]]:
+    table = sa.table(table_name)
+    return only_rows(sa.select(sa.func.count()).select_from(table), table, only)

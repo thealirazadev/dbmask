@@ -16,12 +16,12 @@ import hashlib
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import Final
+from typing import Any, Final
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.sql import Select
+from sqlalchemy.sql import FromClause, Select
 
 from .errors import DbmaskError, ErrorCode
 from .logging import log_event
@@ -143,6 +143,36 @@ def partition_names(connection: Connection) -> frozenset[str]:
     return frozenset(str(name) for name in names)
 
 
+def inheritance_parents(connection: Connection) -> frozenset[str]:
+    """PostgreSQL tables in the current schema that other tables inherit from (`INHERITS`).
+
+    A plain statement on such a parent reaches every inheriting table's rows too: `SELECT`
+    returns them and `UPDATE` rewrites them. Unlike a partition, the inheriting table has its
+    own primary key and columns and is masked as a table of its own, so every statement
+    dbmask runs on a parent names it `ONLY`. A partitioned parent is not one of these: it
+    holds no rows of its own, and `ONLY` on it would see none.
+    """
+    if connection.dialect.name != POSTGRESQL:
+        return frozenset()
+    names = connection.execute(
+        sa.text(
+            "SELECT DISTINCT c.relname FROM pg_catalog.pg_inherits i "
+            "JOIN pg_catalog.pg_class c ON c.oid = i.inhparent "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.relkind = 'r' AND n.nspname = current_schema()"
+        )
+    ).scalars()
+    return frozenset(str(name) for name in names)
+
+
+ONLY_HINT: Final = "ONLY"
+
+
+def only_rows[T: tuple[Any, ...]](statement: Select[T], table: FromClause, only: bool) -> Select[T]:
+    """`statement` reading `table`'s own rows alone when `only` (an inheritance parent)."""
+    return statement.with_hint(table, ONLY_HINT, POSTGRESQL) if only else statement
+
+
 def set_read_only(connection: Connection) -> None:
     """Make every later transaction on this session read-only, so verify cannot write.
 
@@ -164,15 +194,19 @@ def batch_select(
     column_names: Sequence[str],
     last_pk: Sequence[object] | None,
     limit: int,
+    only: bool = False,
 ) -> Select[tuple[object, ...]]:
     """One batch of rows in primary key order, after `last_pk`.
 
     Composite primary keys use a row-value comparison, which both dialects support and
     which keeps the resume cursor to one comparison instead of an OR-chain per key column.
+    `only` keeps an inheritance parent's batch to its own rows (see `inheritance_parents`).
     """
     pk_columns = [table.c[name] for name in pk_names]
-    statement = (
-        sa.select(*(table.c[name] for name in column_names)).order_by(*pk_columns).limit(limit)
+    statement = only_rows(
+        sa.select(*(table.c[name] for name in column_names)).order_by(*pk_columns).limit(limit),
+        table,
+        only,
     )
     if last_pk is None:
         return statement
@@ -191,12 +225,17 @@ def update_batch(
     pk_names: Sequence[str],
     masked_names: Sequence[str],
     rows: Sequence[Mapping[str, object]],
+    only: bool = False,
 ) -> int:
-    """Write one batch of masked rows, keyed by primary key. Returns rows written."""
+    """Write one batch of masked rows, keyed by primary key. Returns rows written.
+
+    `only` keeps the UPDATE off the rows of tables that inherit from this one, which carry
+    keys of their own that can equal this table's (PostgreSQL; MySQL has no inheritance).
+    """
     if not rows or not masked_names:
         return 0
     if connection.dialect.name == POSTGRESQL:
-        return _update_from_values(connection, table, pk_names, masked_names, rows)
+        return _update_from_values(connection, table, pk_names, masked_names, rows, only)
     return _update_executemany(connection, table, pk_names, masked_names, rows)
 
 
@@ -206,6 +245,7 @@ def _update_from_values(
     pk_names: Sequence[str],
     masked_names: Sequence[str],
     rows: Sequence[Mapping[str, object]],
+    only: bool,
 ) -> int:
     # A VALUES column holding nothing but NULL is typed `text`, and PostgreSQL will not
     # assign text to a date, timestamp, numeric, boolean or any other non-text column. Every
@@ -230,6 +270,8 @@ def _update_from_values(
             sa.and_(*(table.c[name] == batch.c[f"c{index}"] for index, name in enumerate(pk_names)))
         )
     )
+    if only:
+        statement = statement.with_hint(ONLY_HINT, dialect_name=POSTGRESQL)
     return connection.execute(statement).rowcount
 
 

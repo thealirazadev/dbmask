@@ -42,6 +42,7 @@ from .config import MaskPlan
 from .dialects import (
     advisory_lock,
     constraint_name,
+    only_rows,
     require_supported,
     set_read_only,
     sync_sequences,
@@ -218,7 +219,9 @@ def pump_plan(
         except Exception as exc:
             target.rollback()
             # Chunks commit as they go, so the audit row records what the target now holds.
-            committed = sum(_row_count(target, name) for name in order)
+            committed = sum(
+                _row_count(target, name, name in schema.inheritance_parents) for name in order
+            )
             finish_run(target, run_id, STATUS_FAILED, committed)
             target.commit()
             log_event("pump.failed", run_id=run_id, rows=committed, error=type(exc).__name__)
@@ -229,10 +232,10 @@ def pump_plan(
         return PumpResult(run_id=run_id, rows_written=written, tables_done=len(order))
 
 
-def _row_count(connection: Connection, name: str) -> int:
-    return int(
-        connection.execute(sa.select(sa.func.count()).select_from(sa.table(name))).scalar_one()
-    )
+def _row_count(connection: Connection, name: str, only: bool) -> int:
+    table = sa.table(name)
+    statement = only_rows(sa.select(sa.func.count()).select_from(table), table, only)
+    return int(connection.execute(statement).scalar_one())
 
 
 def _pump_table(
@@ -248,11 +251,14 @@ def _pump_table(
     columns = list(info.columns)
     source_table = sa.Table(name, sa.MetaData(), autoload_with=source)
     target_table = sa.Table(name, sa.MetaData(), autoload_with=target)
-    statement = (
-        sa.select(*(source_table.c[column] for column in columns))
-        .order_by(*(source_table.c[column] for column in info.primary_key))
-        .execution_options(yield_per=plan.settings.batch_size)
-    )
+    # An inheritance parent is read ONLY: the inheriting tables' rows are pumped as their own.
+    statement = only_rows(
+        sa.select(*(source_table.c[column] for column in columns)).order_by(
+            *(source_table.c[column] for column in info.primary_key)
+        ),
+        source_table,
+        name in schema.inheritance_parents,
+    ).execution_options(yield_per=plan.settings.batch_size)
     # A generated column (GENERATED ALWAYS AS (...) STORED, or MySQL's generated columns)
     # takes no value at all: the target computes it from the masked columns it derives from.
     written = [column for column in columns if target_table.c[column].computed is None]

@@ -54,6 +54,9 @@ dbmask.toml ──► config.py ──► MaskPlan (validated, immutable)
   with type/length/nullability, PKs, FKs, unique indexes) and flags PII-pattern column names.
   A PostgreSQL partition is not a table of its own here: its partitioned parent is configured,
   masked and pumped, and the parent's statements reach every partition's rows exactly once.
+  A table that inherits from another (`INHERITS`) is a table of its own, with its own key, so
+  every statement on an inheritance parent (batch reads, the UPDATE, pump reads, verify scans)
+  names it `ONLY` and reaches the parent's own rows alone.
 - **drift.py** diffs `MaskPlan` against `SchemaModel` both ways and validates strategy
   compatibility; returns a findings list consumed by `check` and by every run's preflight.
 - **strategies.py** implements the nine strategies as pure functions of
