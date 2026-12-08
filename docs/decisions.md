@@ -84,14 +84,18 @@ unconfigured. The free-text names only count on text columns, so `message_count`
 ## 5. Compatibility checks run before anything is written
 
 `check` also verifies that each rule can actually be applied. Primary and foreign key columns must
-use `keep`: masking keys would break referential integrity, and deterministic key translation
-would need FK-aware update ordering and sequence reseeding, so it is out of scope rather than half
-done. `null` on a NOT NULL column, a generating strategy on a non-text column, and output that can
-exceed the column length are all findings. Length budgets use declared per-strategy ceilings
-(email 64, name 64, phone 32, address 128, hash 64, plus 13 characters when `unique` is set), and
-a unit test samples many seeds and fails if a Faker upgrade widens output past them. `hash` keeps
-the full 64-character digest instead of truncating to the column, because truncation weakens
-uniqueness; a column too short for it is reported as incompatible instead.
+use `keep`: masking keys would break referential integrity, and deterministic key translation would
+need FK-aware update ordering and sequence reseeding, so it is out of scope rather than half done.
+That includes a non-primary unique column that a foreign key refers to (`invoices.account_email
+REFERENCES accounts(email)`): it used to pass `check`, and init proposed `fake_email` for it, so
+`mask` died on the key at the first rewritten row of `accounts`, after every table before it had
+been rewritten. Such a column is now drafted as `keep` and reported if it is masked. `null` on a
+NOT NULL column, a generating strategy on a non-text column, and output that can exceed the column
+length are all findings. Length budgets use declared per-strategy ceilings (email 64, name 64,
+phone 32, address 128, hash 64, plus 13 characters when `unique` is set), and a unit test samples
+many seeds and fails if a Faker upgrade widens output past them. `hash` keeps the full 64-character
+digest instead of truncating to the column, because truncation weakens uniqueness; a column too
+short for it is reported as incompatible instead.
 
 A unique index over an expression (`UNIQUE (lower(email))`) reports `column_names = [None]` on
 PostgreSQL. That was first turned into a column literally named "None", and a masked column under

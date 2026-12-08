@@ -24,6 +24,9 @@
 - Error types map to exit codes.
 
 ### Fixed
+- A unique column that another table's foreign key refers to is drafted as `keep` by `init`,
+  and `check` reports one given a masking strategy, instead of `mask` failing on the foreign
+  key partway through the run (and `pump` on the first child row).
 - A generated (computed) column is drafted as `keep` by `init`, and `check` reports one given a
   masking strategy, instead of `mask` failing at the first UPDATE the database refuses.
 - A failed `mask` run rolls back its open batch before recording the failure, so a half-written

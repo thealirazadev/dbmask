@@ -187,6 +187,22 @@ class SchemaModel:
     def pii_columns(self) -> list[ColumnInfo]:
         return [column for column in self.columns() if column.pii is not None]
 
+    def referring_keys(self) -> dict[tuple[str, str], tuple[str, ...]]:
+        """Each `(table, column)` a foreign key in this schema refers to, with the keys' names.
+
+        A foreign key may point at any unique column, not only a primary key, and the column
+        it points at is a key either way: rewriting it orphans every child row that refers
+        to it, and the child side has to stay `keep`.
+        """
+        found: dict[tuple[str, str], list[str]] = {}
+        for table in self.tables.values():
+            for key in table.foreign_keys:
+                for column in key.referred_columns:
+                    names = found.setdefault((key.referred_table, column), [])
+                    if key.name not in names:
+                        names.append(key.name)
+        return {ref: tuple(names) for ref, names in found.items()}
+
 
 def database_name(url: str) -> str:
     """The database name in a connection URL, without connecting to it."""

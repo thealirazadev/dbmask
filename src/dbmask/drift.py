@@ -124,6 +124,7 @@ def _unconfigured(column: ColumnInfo) -> Finding:
 
 
 def _compatibility(plan: MaskPlan, schema: SchemaModel, mode: str) -> Iterator[Finding]:
+    referring = schema.referring_keys()
     for name, columns in plan.tables.items():
         table = schema.tables.get(name)
         if table is None:
@@ -143,13 +144,17 @@ def _compatibility(plan: MaskPlan, schema: SchemaModel, mode: str) -> Iterator[F
         for column_name, rule in columns.items():
             column = table.columns.get(column_name)
             if column is not None:
-                yield from _column_findings(rule, column, table)
+                yield from _column_findings(
+                    rule, column, table, referring.get((name, column_name), ())
+                )
         yield from _template_findings(columns, table)
     if mode in (MODE_PUMP, MODE_ALL):
         yield from _cycle_findings(schema)
 
 
-def _column_findings(rule: ColumnRule, column: ColumnInfo, table: TableInfo) -> Iterator[Finding]:
+def _column_findings(
+    rule: ColumnRule, column: ColumnInfo, table: TableInfo, referred_by: tuple[str, ...] = ()
+) -> Iterator[Finding]:
     key = rule.strategy
     if key != "keep" and column.generated:
         # The database refuses any written value; it recomputes the column from the masked
@@ -168,6 +173,15 @@ def _column_findings(rule: ColumnRule, column: ColumnInfo, table: TableInfo) -> 
             return
         if column.name in table.foreign_key_columns:
             yield _compat(column, f'foreign key column must use "keep" in v1, not "{key}"')
+            return
+        if referred_by:
+            # A unique column a foreign key points at: the children keep the real value, so
+            # the first rewritten parent row fails the key (mask) or orphans them (pump).
+            yield _compat(
+                column,
+                f"referenced by foreign key {', '.join(referred_by)}; a referenced key "
+                f'column must use "keep" in v1, not "{key}"',
+            )
             return
     if rule.strategy == "keep":
         return

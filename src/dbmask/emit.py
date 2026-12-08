@@ -50,8 +50,12 @@ class Proposal:
     comments: tuple[str, ...]
 
 
-def propose(column: ColumnInfo, table: TableInfo) -> Proposal:
-    """The strategy init suggests for one column, with the comments explaining it."""
+def propose(column: ColumnInfo, table: TableInfo, referenced: bool = False) -> Proposal:
+    """The strategy init suggests for one column, with the comments explaining it.
+
+    `referenced` says a foreign key somewhere in the schema points at this column, which
+    makes it a key like the primary key, whatever its name.
+    """
     comments = []
     if column.pii is not None:
         comments.append(f"pii: {pii_reason(column.pii)}")
@@ -62,7 +66,7 @@ def propose(column: ColumnInfo, table: TableInfo) -> Proposal:
                 "generated column: the database computes it, so mask the columns it reads"
             )
         return Proposal(_rule(column, "keep"), tuple(comments))
-    if column.name in table.primary_key or column.name in table.foreign_key_columns:
+    if referenced or column.name in table.primary_key or column.name in table.foreign_key_columns:
         if column.pii is not None:
             comments.append("key column: v1 requires keep so joins survive")
         return Proposal(_rule(column, "keep"), tuple(comments))
@@ -103,8 +107,12 @@ def _rule(column: ColumnInfo, strategy: str, unique: bool = False) -> ColumnRule
 
 def render_config(schema: SchemaModel) -> str:
     """The full starter config as TOML text, comments included."""
+    referring = schema.referring_keys()
     proposals = {
-        name: {column: propose(info, table) for column, info in table.columns.items()}
+        name: {
+            column: propose(info, table, (name, column) in referring)
+            for column, info in table.columns.items()
+        }
         for name, table in schema.tables.items()
     }
     flagged = sum(1 for column in schema.columns() if column.pii is not None)

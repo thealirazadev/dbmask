@@ -203,6 +203,31 @@ def test_masking_a_foreign_key_column_is_refused() -> None:
     assert 'foreign key column must use "keep"' in finding.message
 
 
+def test_masking_a_unique_column_a_foreign_key_refers_to_is_refused() -> None:
+    invoices = make_table(
+        "invoices",
+        [
+            make_column("invoices", "id", family="integer", length=None, nullable=False),
+            make_column("invoices", "account_email", nullable=False),
+        ],
+        primary_key=("id",),
+        foreign_keys=(
+            ForeignKeyInfo(
+                "fk_invoices_email", "invoices", ("account_email",), "users", ("email",)
+            ),
+        ),
+    )
+    config = {**CLEAN_CONFIG, "invoices": {"id": "keep", "account_email": "keep"}}
+    finding = only(find_findings(make_plan(config), make_schema(users_table(), invoices)))
+    assert finding.severity == SEVERITY_COMPAT
+    assert finding.subject == "users.email"
+    assert "referenced by foreign key fk_invoices_email" in finding.message
+    assert 'must use "keep"' in finding.message
+
+    kept = {**config, "users": {**CLEAN_CONFIG["users"], "email": "keep"}}
+    assert find_findings(make_plan(kept), make_schema(users_table(), invoices)) == []
+
+
 def test_masked_table_without_a_primary_key_is_a_mask_mode_finding() -> None:
     schema = make_schema(users_table(primary_key=()))
     finding = only(find_findings(make_plan(CLEAN_CONFIG), schema, MODE_MASK))

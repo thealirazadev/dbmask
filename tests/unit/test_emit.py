@@ -99,6 +99,28 @@ def test_key_columns_stay_keep_even_when_pii_named() -> None:
     assert any("key column" in comment for comment in proposal.comments)
 
 
+def test_a_column_another_tables_foreign_key_refers_to_is_kept() -> None:
+    invoices = make_table(
+        "invoices",
+        [
+            make_column("invoices", "id", family="integer", length=None, nullable=False),
+            make_column("invoices", "account_email", nullable=False),
+        ],
+        primary_key=("id",),
+        foreign_keys=(
+            ForeignKeyInfo(
+                "fk_invoices_email", "invoices", ("account_email",), "users", ("email",)
+            ),
+        ),
+    )
+    schema = make_schema(users_table(), invoices)
+    text = render_config(schema)
+    plan = rendered_plan(text)
+    assert plan.tables["users"]["email"].strategy == "keep"  # type: ignore[attr-defined]
+    assert find_findings(plan, schema) == []  # type: ignore[arg-type]
+    assert "key column: v1 requires keep" in text
+
+
 def test_nullable_non_text_pii_column_is_nulled() -> None:
     users = users_table()
     assert propose(users.columns["date_of_birth"], users).rule.strategy == "null"
