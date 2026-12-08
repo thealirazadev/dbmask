@@ -124,6 +124,25 @@ def advisory_lock(connection: Connection, database: str) -> Iterator[None]:
             log_event("mask.lock_release_failed", error=type(exc).__name__)
 
 
+def partition_names(connection: Connection) -> frozenset[str]:
+    """PostgreSQL partitions in the current schema; MySQL has none that are tables.
+
+    The catalog lists a partition as a table of its own beside its partitioned parent. The
+    parent's statements already reach every partition's rows, so a partition handled as a
+    table too would be masked a second time, or pumped twice.
+    """
+    if connection.dialect.name != POSTGRESQL:
+        return frozenset()
+    names = connection.execute(
+        sa.text(
+            "SELECT c.relname FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.relispartition AND n.nspname = current_schema()"
+        )
+    ).scalars()
+    return frozenset(str(name) for name in names)
+
+
 def set_read_only(connection: Connection) -> None:
     """Make every later transaction on this session read-only, so verify cannot write.
 

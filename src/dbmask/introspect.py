@@ -26,6 +26,7 @@ from sqlalchemy.dialects import mysql
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import ArgumentError
 
+from .dialects import partition_names
 from .errors import DbmaskError, ErrorCode
 from .logging import scrub_password, scrub_url
 
@@ -247,8 +248,14 @@ def connect(url: str) -> Engine:
 def introspect(engine: Engine) -> SchemaModel:
     """Read the live schema. Reads catalog metadata only, never a row of user data."""
     try:
+        with engine.connect() as connection:
+            partitions = partition_names(connection)
         inspector = sa.inspect(engine)
-        names = sorted(name for name in inspector.get_table_names() if name not in OWNED_TABLES)
+        names = sorted(
+            name
+            for name in inspector.get_table_names()
+            if name not in OWNED_TABLES and name not in partitions
+        )
         tables = {name: _table(inspector, name) for name in names}
     except Exception as exc:  # noqa: BLE001 - same reason as connect(); only the class is kept
         raise DbmaskError(

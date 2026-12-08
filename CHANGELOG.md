@@ -24,6 +24,10 @@
 - Error types map to exit codes.
 
 ### Fixed
+- PostgreSQL partitions are no longer configured and processed as tables of their own beside
+  their partitioned parent. `mask` rewrote every partitioned row twice (the parent's pass, then
+  the partition's, masking the masked value), so those values matched no other table or pump;
+  `pump` inserted each row twice and failed. The parent now stands for its partitions.
 - A unique, CHECK or NOT NULL violation during `mask` is reported as `E_MASK` naming the batch,
   the table and the constraint, as documented, instead of `E_INTERNAL: unexpected
   IntegrityError ... report it`. `pump` write failures name the constraint too.

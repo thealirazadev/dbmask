@@ -52,6 +52,8 @@ dbmask.toml ──► config.py ──► MaskPlan (validated, immutable)
   per-table, per-column resolved strategy objects plus settings. Pure, no database access.
 - **introspect.py** reads the live schema via `Inspector` into a `SchemaModel` (tables, columns
   with type/length/nullability, PKs, FKs, unique indexes) and flags PII-pattern column names.
+  A PostgreSQL partition is not a table of its own here: its partitioned parent is configured,
+  masked and pumped, and the parent's statements reach every partition's rows exactly once.
 - **drift.py** diffs `MaskPlan` against `SchemaModel` both ways and validates strategy
   compatibility; returns a findings list consumed by `check` and by every run's preflight.
 - **strategies.py** implements the nine strategies as pure functions of
