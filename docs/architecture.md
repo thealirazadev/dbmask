@@ -300,11 +300,13 @@ impossible.
 3. Unique indexes covering masked columns: `GROUP BY ... HAVING count(*) > 1` re-check, counted in
    duplicate groups; rows with a NULL key part are exempt, as they are from the index. Expression
    indexes are skipped (the database still enforces them).
-4. With `--source-url` (and in pump): `count(*)` equality per configured table between source
+4. PostgreSQL materialized views that hold rows: one this user cannot refresh fails, since
+   nothing can have rebuilt it from the masked tables.
+5. With `--source-url` (and in pump): `count(*)` equality per configured table between source
    and target.
-5. Both sessions are switched to read-only before the first query and discarded afterwards
+6. Both sessions are switched to read-only before the first query and discarded afterwards
    instead of returned to the pool.
-6. Output: counts only; never an offending value, never a PK value. `mask` runs checks 1 to 3
+7. Output: counts only; never an offending value, never a PK value. `mask` runs checks 1 to 4
    after its last batch commits; a failure there sets `verification_failed` in the report and
    exits 1 with `E_MASK`, because the rewritten copy can no longer be trusted.
 
@@ -320,7 +322,7 @@ impossible.
 | Unique violation during a batch write | Batch transaction rolls back; `E_MASK`, exit 1, names table + constraint; run is resumable after the operator fixes the config (same-hash rule then forces a documented restore-and-restart, see invariants) |
 | CHECK/NOT NULL violation on a generated value | Same path as unique violation; the database is the final validator of values dbmask cannot predict |
 | Crash mid-run (OOM, kill, network drop) | Committed batches stay; audit row stays `running`; next invocation refuses without `--resume`; `--resume` continues from `dbmask_progress` exactly |
-| Verification failure after a completed run | Exit 1, audit `failed`; report records which check failed with counts |
+| Verification failure after a completed run | Exit 1 with `E_MASK`; audit row stays `completed` (see mask step 6); report records `verification_failed: true`; each failed check and its count is a `verify.check_failed` log line |
 | Report path unwritable | Exit 1 after the run completes; masking success is logged, report failure is the error |
 
 ## Correctness invariants

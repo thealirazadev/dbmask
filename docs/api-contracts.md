@@ -256,8 +256,8 @@ values or PKs.
 
 ## JSON audit report (`--report`)
 
-Written atomically (temp file + rename) after a successful `mask` run; a failed run writes no
-report, and its `dbmask_audit` row (status `failed`) is the record. Schema (stable; new optional
+Written atomically (temp file + rename) after a `mask` or `pump` run that committed its writes
+(`mode` says which); a failed run writes no report, and its `dbmask_audit` row (status `failed`) is the record. Schema (stable; new optional
 fields may be added, existing fields never change meaning):
 
 ```json
@@ -272,7 +272,7 @@ fields may be added, existing fields never change meaning):
   "rows_masked": 214887,
   "started_at": "2026-07-27T09:12:03",
   "finished_at": "2026-07-27T09:12:44",
-  "verification_failed": null
+  "verification_failed": false
 }
 ```
 
@@ -281,9 +281,8 @@ Timestamps are naive UTC. `verification_failed` is `false` when every post-run c
 additions.
 
 Guarantees: counts and metadata only; no sample values, no PK values, no secret material beyond
-`config_hash` (which hashes the config file, not the secret). `keep` columns are listed with
-`"strategy": "keep"` and no count fields, so the report enumerates every column the config
-covered: the report plus the config answers "what happened to column X" completely.
+`config_hash` (which hashes the config file, not the secret). The report lists no columns; the
+config whose hash it records says what happened to each column.
 
 ## Config format
 
