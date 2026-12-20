@@ -1,6 +1,8 @@
 # Throwaway databases for the integration suite. Credentials here are deliberately
 # public: nothing real ever runs against these containers.
 # Database names end in _staging so the fixture safety pattern matches.
+# Ports are published on 127.0.0.1 only, so these well-known passwords are never reachable
+# from the network.
 name: dbmask-test
 
 services:
@@ -11,7 +13,7 @@ services:
       POSTGRES_PASSWORD: dbmask
       POSTGRES_DB: dbmask_staging
     ports:
-      - "54329:5432"
+      - "127.0.0.1:54329:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U dbmask"]
       interval: 2s
@@ -25,7 +27,7 @@ services:
       MYSQL_DATABASE: dbmask_staging
       MYSQL_ROOT_PASSWORD: root
     ports:
-      - "33069:3306"
+      - "127.0.0.1:33069:3306"
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 2s
