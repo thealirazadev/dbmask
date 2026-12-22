@@ -149,3 +149,40 @@ def test_load_secret_raises_config_error_when_absent() -> None:
         load_secret()
     assert caught.value.code is ErrorCode.E_CONFIG
     assert caught.value.exit_code == EXIT_CONFIG
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql+psycopg://u:p@localhost:1/app_staging?dbname=app_prod",
+        "mysql+pymysql://u:p@localhost:1/app_staging?database=app_prod",
+        "mysql+pymysql://u:p@localhost:1/app_staging?charset=utf8mb4&db=app_prod",
+    ],
+)
+@pytest.mark.parametrize("command", ["check", "mask", "verify"])
+def test_a_database_named_in_the_query_string_is_refused_before_connecting(
+    url: str,
+    command: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The driver connects to the query's database, not the path's, so the safety pattern
+    # matched app_staging while the run would have opened, and masked, app_prod.
+    monkeypatch.setenv(SECRET_ENV, SECRET)
+    monkeypatch.setenv("DBMASK_URL", url)
+    assert main(["--config", str(write_config(tmp_path)), command]) == EXIT_CONFIG
+    err = capsys.readouterr().err
+    assert err.startswith("error[E_CONFIG]: database URL names a database in its query string")
+    assert "u:p" not in err
+
+
+def test_pump_refuses_a_target_that_names_its_database_in_the_query_string(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(SECRET_ENV, SECRET)
+    source = "postgresql+psycopg://u:p@localhost:1/app_prod"
+    target = "postgresql+psycopg://u:p@localhost:1/app_staging?dbname=app_prod"
+    arguments = ["--config", str(write_config(tmp_path)), "pump"]
+    assert main([*arguments, "--source-url", source, "--target-url", target]) == EXIT_CONFIG
+    assert "query string" in capsys.readouterr().err

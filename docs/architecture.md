@@ -245,6 +245,9 @@ impossible.
    (computed) column, masked table
    without a PK (mask mode), FK cycle in the graph (pump mode) -> each a named finding.
 5. `mask` additionally requires `safety.database_name_pattern` and that the database name matches.
+   The name is read from the URL path before connecting, so a URL that also names a database
+   in its query string (`?dbname=`, `?database=`, `?db=`), which the driver would open instead,
+   is refused with `E_CONFIG`.
 
 ### mask (in-place)
 

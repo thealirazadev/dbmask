@@ -24,6 +24,10 @@
 - Error types map to exit codes.
 
 ### Fixed
+- The safety pattern could be passed by a URL that named another database in its query
+  string: `.../shop_staging?dbname=shop` (PostgreSQL) or `?database=shop` (MySQL) matched the
+  pattern on `shop_staging`, while the driver connected to `shop` and `mask` rewrote it. Such a
+  URL is now refused (`E_CONFIG`) before any connection is made.
 - A table or column name holding a newline broke the one-line-per-event log on stderr (and
   the `error[...]` line): a quoted logfmt value kept the newline raw, so the rest of the name
   read as a line of its own. Control characters are now written as escapes (`\n`, `\x1b`).

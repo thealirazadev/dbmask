@@ -211,8 +211,19 @@ class SchemaModel:
         return {ref: tuple(names) for ref, names in found.items()}
 
 
+# Query parameters the drivers pass straight through as the database to open. Each one wins
+# over the name in the URL path (psycopg's `dbname`, PyMySQL's `database`), so a URL such as
+# `.../shop_staging?dbname=shop` would pass the safety pattern on `shop_staging` and then
+# connect to, and mask, `shop`.
+DATABASE_QUERY_KEYS: Final = frozenset({"dbname", "database", "db"})
+
+
 def database_name(url: str) -> str:
-    """The database name in a connection URL, without connecting to it."""
+    """The database name in a connection URL, without connecting to it.
+
+    A URL whose query string also names a database is refused: the name that would be
+    checked against the safety pattern would not be the one the connection uses.
+    """
     try:
         parsed = sa.engine.make_url(url)
     except (ArgumentError, ValueError):
@@ -225,6 +236,14 @@ def database_name(url: str) -> str:
         ) from None
     if not parsed.database:
         raise DbmaskError(ErrorCode.E_CONFIG, "database URL does not name a database")
+    overriding = sorted(key for key in parsed.query if key.lower() in DATABASE_QUERY_KEYS)
+    if overriding:
+        raise DbmaskError(
+            ErrorCode.E_CONFIG,
+            f"database URL names a database in its query string ({', '.join(overriding)}), "
+            "which the driver would use instead of the one in the path; name the database "
+            "only in the path",
+        )
     return parsed.database
 
 
