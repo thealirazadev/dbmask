@@ -53,8 +53,10 @@ Anyone holding the project secret can confirm guessed real values by dictionary 
 frequencies survive masking. Treat masked copies as confidential and the secret as a credential.
 In-place `mask` also leaves the replaced row versions in the database's files and logs until
 they are reclaimed, and fires `UPDATE` triggers with the real values: ship the copy as a logical
-dump or use `pump`, and drop triggers that copy old rows elsewhere before masking. Details in
-`docs/architecture.md`.
+dump or use `pump`, and drop triggers that copy old rows elsewhere before masking. Key columns
+(primary keys, foreign keys, and unique columns a foreign key refers to) must use `keep`, so a
+natural key that is itself PII, such as an email used as a primary key, stays real. Details in
+`docs/architecture.md` and `docs/decisions.md`.
 
 ## Quick start
 
