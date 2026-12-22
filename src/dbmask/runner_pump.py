@@ -16,6 +16,7 @@ value masked in place come out identical.
 from __future__ import annotations
 
 import heapq
+from collections.abc import Mapping
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -40,7 +41,7 @@ from .audit import (
     tables_exist,
     utcnow,
 )
-from .config import MaskPlan
+from .config import ColumnRule, MaskPlan
 from .dialects import (
     advisory_lock,
     begin_snapshot,
@@ -51,9 +52,10 @@ from .dialects import (
     require_supported,
     set_read_only,
     sync_sequences,
+    update_batch,
 )
 from .errors import DbmaskError, ErrorCode
-from .introspect import SchemaModel
+from .introspect import SchemaModel, TableInfo
 from .logging import log_event
 from .strategies import StrategyEngine
 
@@ -271,6 +273,33 @@ def _pump(
         )
 
 
+def _self_references(info: TableInfo, rules: Mapping[str, ColumnRule]) -> list[str]:
+    """Columns of foreign keys from `info` to itself that can be loaded in a second pass.
+
+    Rows load in primary key order, so a row whose parent has a higher key (a manager hired
+    after the report, a category re-parented under a newer one) would reach the target before
+    its parent and fail the key. Such columns are written as NULL first and set once every row
+    is in. Only nullable, non-key columns copied as they are qualify; any other self-reference
+    is loaded in one pass as before.
+    """
+    deferred: list[str] = []
+    for key in info.foreign_keys:
+        if key.referred_table != info.name:
+            continue
+        columns = [info.columns[name] for name in key.columns if name in info.columns]
+        if len(columns) != len(key.columns):
+            continue
+        if all(
+            column.nullable
+            and not column.generated
+            and column.name not in info.primary_key
+            and rules[column.name].strategy == "keep"
+            for column in columns
+        ):
+            deferred.extend(name for name in key.columns if name not in deferred)
+    return deferred
+
+
 def _row_count(connection: Connection, name: str, only: bool) -> int:
     table = sa.table(name)
     statement = only_rows(sa.select(sa.func.count()).select_from(table), table, only)
@@ -302,19 +331,37 @@ def _pump_table(
     # A generated column (GENERATED ALWAYS AS (...) STORED, or MySQL's generated columns)
     # takes no value at all: the target computes it from the masked columns it derives from.
     written = [column for column in columns if target_table.c[column].computed is None]
+    deferred = [column for column in _self_references(info, rules) if column in written]
+    only = name in schema.inheritance_parents
     insert = _insert_for(target_table)
     total = 0
     try:
         for chunk in source.execute(statement).partitions():
             originals = [dict(record._mapping) for record in chunk]
             rows = [
-                {column: engine.mask(rules[column], row[column], row) for column in written}
+                {
+                    column: (
+                        None if column in deferred else engine.mask(rules[column], row[column], row)
+                    )
+                    for column in written
+                }
                 for row in originals
             ]
             target.execute(insert, rows)
             target.commit()
             total += len(rows)
             log_event("pump.batch_done", table=name, rows_in_batch=len(rows), rows_total=total)
+        if deferred:
+            _set_self_references(
+                source,
+                target,
+                (source_table, target_table),
+                info,
+                deferred,
+                only,
+                plan.settings.batch_size,
+            )
+            log_event("pump.self_references_set", table=name, columns=len(deferred))
         sync_sequences(target, target_table)
         target.commit()
     except SQLAlchemyError as exc:
@@ -326,3 +373,32 @@ def _pump_table(
         if not one_snapshot:
             source.rollback()  # end the read snapshot of this table
     return total
+
+
+def _set_self_references(
+    source: Connection,
+    target: Connection,
+    tables: tuple[sa.Table, sa.Table],
+    info: TableInfo,
+    deferred: list[str],
+    only: bool,
+    batch_size: int,
+) -> None:
+    """Second pass for `_self_references`: copy the deferred columns now that every row is in.
+
+    Read in the same source transaction as the rows themselves, so the values match the rows
+    that were loaded. The columns are `keep`, so they are written exactly as read.
+    """
+    source_table, target_table = tables
+    pk = [source_table.c[column] for column in info.primary_key]
+    statement = only_rows(
+        sa.select(*pk, *(source_table.c[column] for column in deferred))
+        .where(sa.or_(*(source_table.c[column].is_not(None) for column in deferred)))
+        .order_by(*pk),
+        source_table,
+        only,
+    ).execution_options(yield_per=batch_size)
+    for chunk in source.execute(statement).partitions():
+        rows = [dict(record._mapping) for record in chunk]
+        update_batch(target, target_table, info.primary_key, deferred, rows, only)
+        target.commit()

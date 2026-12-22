@@ -293,7 +293,11 @@ impossible.
 4. Per table: stream source rows in PK order from a server-side cursor in `batch_size` chunks,
    mask in memory, and write each chunk as one multi-row INSERT (SQLAlchemy's batched
    executemany) committed on its own. FK order guarantees parents exist before children;
-   masked non-key values cannot break FKs because key columns are `keep`. On PostgreSQL every
+   masked non-key values cannot break FKs because key columns are `keep`. A foreign key from
+   a table to itself (`employees.manager_id`) is not ordered by that: a row can come before
+   the parent it points at. Nullable `keep` columns of such a key are written as NULL in the
+   first pass and set from the source, in the same source transaction, once every row of the
+   table is in; a NOT NULL self-reference still loads in one pass. On PostgreSQL every
    sequence a column owns (`serial`, identity) is then moved past the highest pumped key, so
    the staging app's next insert does not collide with key 1.
 5. Finish: audit row in the **target**, verification (including per-table row-count equality

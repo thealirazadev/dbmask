@@ -24,6 +24,10 @@
 - Error types map to exit codes.
 
 ### Fixed
+- `pump` failed on a table with a foreign key to itself (`employees.manager_id`,
+  `categories.parent_id`) whenever a row's parent had a higher primary key, because rows load
+  in key order. Nullable self-referencing key columns are now set in a second pass once every
+  row of the table is in.
 - `pump` from a live PostgreSQL source read each table in its own transaction, so a row written
   while it ran could appear in a child table without its parent and fail the run on a foreign
   key (or arrive as an orphan without one). The whole pump now reads one `REPEATABLE READ`
