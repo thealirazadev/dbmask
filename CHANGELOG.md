@@ -24,6 +24,9 @@
 - Error types map to exit codes.
 
 ### Fixed
+- On MySQL, two databases whose names share their first 57 characters shared one run lock,
+  because the lock name was cut at GET_LOCK's 64-character limit, so masking one refused to
+  start while the other ran. A name too long to fit now uses a digest of the database name.
 - The safety pattern could be passed by a URL that named another database in its query
   string: `.../shop_staging?dbname=shop` (PostgreSQL) or `?database=shop` (MySQL) matched the
   pattern on `shop_staging`, while the driver connected to `shop` and `mask` rewrote it. Such a

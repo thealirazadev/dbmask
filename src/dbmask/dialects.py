@@ -80,8 +80,18 @@ def lock_key(database: str) -> int:
 
 
 def lock_name(database: str) -> str:
-    """MySQL lock names are limited to 64 characters."""
-    return (_LOCK_PREFIX + database)[:_MYSQL_LOCK_NAME_LIMIT]
+    """The MySQL lock name for a database, at most 64 characters as GET_LOCK requires.
+
+    A name that fits is used as it is. A longer one is not cut short: two databases whose
+    names share their first 57 characters (`..._eu_staging` and `..._us_staging`) would then
+    share a lock, and a run on one would refuse to start while the other ran. It is replaced
+    by a digest of the name instead.
+    """
+    name = _LOCK_PREFIX + database
+    if len(name) <= _MYSQL_LOCK_NAME_LIMIT:
+        return name
+    digest = hashlib.sha256(database.encode("utf-8")).hexdigest()
+    return (_LOCK_PREFIX + digest)[:_MYSQL_LOCK_NAME_LIMIT]
 
 
 @contextmanager
