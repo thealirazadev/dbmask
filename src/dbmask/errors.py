@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from .logging import one_line
+
 
 class ErrorCode(StrEnum):
     E_CONFIG = "E_CONFIG"
@@ -51,4 +53,5 @@ class DbmaskError(Exception):
 
     def format(self) -> str:
         """The one line written to stderr on failure."""
-        return f"error[{self.code}]: {self.message}"
+        # Messages name tables and columns, which may hold a newline or an escape sequence.
+        return f"error[{self.code}]: {one_line(self.message)}"

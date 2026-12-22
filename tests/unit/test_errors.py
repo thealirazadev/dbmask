@@ -93,3 +93,20 @@ def test_log_event_quotes_values_that_need_it(capsys: pytest.CaptureFixture[str]
 def test_log_event_rejects_non_scalar_fields() -> None:
     with pytest.raises(TypeError):
         log_event("run.started", rows=["real value"])
+
+
+def test_log_event_keeps_a_name_with_control_characters_on_one_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A table name is any identifier the database allows. A raw newline in one ended the
+    # line, so the rest of the name read as an event of its own.
+    log_event("mask.table_done", table="users\nmask.completed run_id=forged", rows=3)
+    err = capsys.readouterr().err
+    assert err == 'mask.table_done table="users\\nmask.completed run_id=forged" rows=3\n'
+    log_event("mask.table_done", table="t\x1b[2J\tx\r")
+    assert capsys.readouterr().err == 'mask.table_done table="t\\x1b[2J\\tx\\r"\n'
+
+
+def test_error_line_stays_one_line() -> None:
+    error = DbmaskError(ErrorCode.E_MASK, "pumping table a\nerror[E_SAFETY]: forged failed")
+    assert error.format() == "error[E_MASK]: pumping table a\\nerror[E_SAFETY]: forged failed"

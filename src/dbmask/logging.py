@@ -11,7 +11,11 @@ from __future__ import annotations
 import sys
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-_NEEDS_QUOTING = set(' "=\n\t')
+_NEEDS_QUOTING = set(' "=')
+# Escapes for the characters that would break the one-line-per-event rule or act on a
+# terminal. A table or column name can hold any of them, and a raw newline would end the
+# line early and let the rest of the name pass for an event of its own.
+_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 _PASSWORD_MASK = "***"
 
@@ -59,10 +63,29 @@ def _render(value: object) -> str:
     if not isinstance(value, str | int | float):
         raise TypeError(f"log field must be an identifier, count or duration, got {type(value)}")
     text = str(value)
-    if text == "" or any(char in _NEEDS_QUOTING for char in text):
-        escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+    if text == "" or any(char in _NEEDS_QUOTING or _is_control(char) for char in text):
+        escaped = "".join(_escape(char) for char in text)
         return f'"{escaped}"'
     return text
+
+
+def one_line(text: str) -> str:
+    """`text` with control characters written as escapes, so it prints as one line."""
+    return "".join(
+        _ESCAPES.get(char, f"\\x{ord(char):02x}") if _is_control(char) else char for char in text
+    )
+
+
+def _is_control(char: str) -> bool:
+    return char < " " or "\x7f" <= char <= "\x9f"
+
+
+def _escape(char: str) -> str:
+    if char in ('"', "\\"):
+        return "\\" + char
+    if _is_control(char):
+        return _ESCAPES.get(char, f"\\x{ord(char):02x}")
+    return char
 
 
 def log_event(event: str, **fields: object) -> None:

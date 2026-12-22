@@ -24,6 +24,9 @@
 - Error types map to exit codes.
 
 ### Fixed
+- A table or column name holding a newline broke the one-line-per-event log on stderr (and
+  the `error[...]` line): a quoted logfmt value kept the newline raw, so the rest of the name
+  read as a line of its own. Control characters are now written as escapes (`\n`, `\x1b`).
 - `pump` failed on a table with a foreign key to itself (`employees.manager_id`,
   `categories.parent_id`) whenever a row's parent had a higher primary key, because rows load
   in key order. Nullable self-referencing key columns are now set in a second pass once every
