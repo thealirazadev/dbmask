@@ -50,8 +50,11 @@ verification.
 
 An honest limit, stated up front: deterministic masking is pseudonymization, not anonymization.
 Anyone holding the project secret can confirm guessed real values by dictionary attack, and value
-frequencies survive masking. Treat masked copies as confidential and the secret as a credential;
-details in `docs/architecture.md`.
+frequencies survive masking. Treat masked copies as confidential and the secret as a credential.
+In-place `mask` also leaves the replaced row versions in the database's files and logs until
+they are reclaimed, and fires `UPDATE` triggers with the real values: ship the copy as a logical
+dump or use `pump`, and drop triggers that copy old rows elsewhere before masking. Details in
+`docs/architecture.md`.
 
 ## Quick start
 

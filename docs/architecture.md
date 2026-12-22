@@ -127,6 +127,20 @@ Deterministic masking is pseudonymization, not anonymization:
   most common real city). Out of scope to defeat in v1; documented so nobody assumes otherwise.
 - Under GDPR-style regimes, pseudonymized data is still personal data. dbmask reduces exposure;
   it does not remove obligations. The README repeats this.
+- **In-place `mask` rewrites rows, it does not erase the old versions.** PostgreSQL keeps each
+  replaced row version in the table's files until VACUUM reclaims it and records the change in
+  the WAL; InnoDB keeps old versions in its undo log and, with row-based binary logging on, each
+  binlog event carries the row's before image. A logical dump (`pg_dump`, `mysqldump`) of the
+  masked copy reads only live rows and is clean; a physical copy (a disk or volume snapshot,
+  `pg_basebackup`, a file-level backup) of the same server can still carry the real values. Ship
+  staging as a logical dump, or use `pump`, which writes masked rows only. If the masked server
+  itself must be copied physically, run `VACUUM FULL` (PostgreSQL) or rebuild the tables
+  (`OPTIMIZE TABLE`) and rotate the logs first.
+- **Triggers fire.** In-place `mask` issues ordinary `UPDATE`s, so `UPDATE` triggers on masked
+  tables run with the real values in `OLD`. A trigger that copies `OLD` into another table (an
+  audit or history table) writes real values there, and if that table sorts before the one being
+  masked it has already been masked and keeps them. dbmask does not inspect trigger bodies; drop
+  or disable such triggers on the restored copy before masking, or use `pump`.
 
 The `secret_fingerprint` stored in `dbmask_audit` is the first 12 hex chars of
 `sha256("dbmask-fp:" + secret)`: enough to detect a resume attempted with a different secret,
